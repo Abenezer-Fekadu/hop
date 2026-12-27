@@ -1,0 +1,29 @@
+[package]
+name = "hop-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+iroh = "1.7"
+iroh-mdns-address-lookup = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+tokio-util = "0.7"
+futures-util = "0.3"
+blake3 = "1.8"
+bytes = "1"
+data-encoding = "2"
+fs4 = "1.1"
+getrandom = "0.4"
+thiserror = "2"
+walkdir = "2"
+if-addrs = "0.16"
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+
+[dev-dependencies]
+tempfile = "3"

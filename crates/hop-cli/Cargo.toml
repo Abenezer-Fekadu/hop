@@ -1,0 +1,17 @@
+[package]
+name = "hop-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hop"
+path = "src/main.rs"
+
+[dependencies]
+hop-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+clap = { version = "4", features = ["derive"] }
+dirs = "6"

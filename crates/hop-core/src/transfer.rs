@@ -1,0 +1,399 @@
+//! Moves file contents. Each file gets its own stream, disk and hashing run on
+//! their own threads, and both sides hash everything end to end.
+
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::UNIX_EPOCH,
+};
+
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use tokio::sync::mpsc;
+
+use crate::{
+    error::{HopError, Result},
+    node::Outgoing,
+    paths::{Placer, safe_relative},
+    protocol::{Have, Item, MAX_ITEMS, MAX_TEXT},
+};
+
+/// Files in flight at once. Helps folders of small files; large files are
+/// limited by the network and encryption, not by this.
+pub const PARALLEL: usize = 8;
+const CHUNK: usize = 512 * 1024;
+/// Chunks buffered between disk and network per file.
+const QUEUE: usize = 4;
+const HEADER: usize = 12;
+
+pub struct Manifest {
+    pub items: Vec<Item>,
+    /// Source path for each `Item::File`, by index.
+    pub sources: HashMap<u32, PathBuf>,
+}
+
+/// Expands what the user picked into a flat list. Blocking.
+pub fn build_manifest(outgoing: &[Outgoing]) -> Result<Manifest> {
+    let mut m = Manifest {
+        items: vec![],
+        sources: HashMap::new(),
+    };
+    for out in outgoing {
+        match out {
+            Outgoing::Text { text } => {
+                if text.len() > MAX_TEXT {
+                    return Err(HopError::file("text", "it is over 1 MB; send it as a file"));
+                }
+                m.items.push(Item::Text { text: text.clone() });
+            }
+            Outgoing::Path { path } => add_path(&mut m, path)?,
+        }
+        if m.items.len() > MAX_ITEMS {
+            return Err(HopError::file(
+                "selection",
+                "it has over 100,000 files; send it as a zip",
+            ));
+        }
+    }
+    if m.items.is_empty() {
+        return Err(HopError::file("selection", "it is empty"));
+    }
+    Ok(m)
+}
+
+fn add_path(m: &mut Manifest, picked: &Path) -> Result<()> {
+    // Resolves "." and a link the user picked directly; links inside a folder
+    // are skipped so a folder can't pull in files from elsewhere.
+    let root = fs::canonicalize(picked).map_err(|e| HopError::file(picked, e))?;
+    let base = root.parent().unwrap_or(&root).to_path_buf();
+    for entry in walkdir::WalkDir::new(&root).sort_by_file_name() {
+        let entry = entry.map_err(|e| HopError::file(picked, e))?;
+        let rel = entry
+            .path()
+            .strip_prefix(&base)
+            .map_err(|e| HopError::file(picked, e))?;
+        let parts: Option<Vec<_>> = rel.iter().map(|p| p.to_str()).collect();
+        let path = parts
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| HopError::file(entry.path(), "its name can't be sent"))?
+            .join("/");
+        if entry.file_type().is_dir() {
+            m.items.push(Item::Dir { path });
+        } else if entry.file_type().is_file() {
+            let meta = entry
+                .metadata()
+                .map_err(|e| HopError::file(entry.path(), e))?;
+            m.sources
+                .insert(m.items.len() as u32, entry.path().to_path_buf());
+            m.items.push(Item::File {
+                path,
+                size: meta.len(),
+                modified: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs()),
+            });
+        }
+        if m.items.len() > MAX_ITEMS {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Checks an offer from the network and returns its total size.
+pub fn check_offer(items: &[Item]) -> Result<u64> {
+    if items.is_empty() || items.len() > MAX_ITEMS {
+        return Err(HopError::Protocol(format!("{} items", items.len())));
+    }
+    let mut total = 0u64;
+    for item in items {
+        match item {
+            Item::File { path, size, .. } => {
+                safe_relative(path)?;
+                total = total
+                    .checked_add(*size)
+                    .ok_or_else(|| HopError::Protocol("size overflow".into()))?;
+            }
+            Item::Dir { path } => drop(safe_relative(path)?),
+            Item::Text { text } if text.len() > MAX_TEXT => {
+                return Err(HopError::Protocol("text too long".into()));
+            }
+            Item::Text { .. } => {}
+        }
+    }
+    Ok(total)
+}
+
+pub async fn send_files(
+    conn: &Connection,
+    manifest: Arc<Manifest>,
+    have: Vec<Have>,
+    moved: Arc<AtomicU64>,
+) -> Result<()> {
+    let have: HashMap<u32, Have> = have.into_iter().map(|h| (h.index, h)).collect();
+    stream::iter(manifest.items.iter().enumerate())
+        .filter_map(|(i, item)| async move {
+            match item {
+                Item::File { size, .. } => Some((i as u32, *size)),
+                _ => None,
+            }
+        })
+        .map(Ok)
+        .try_for_each_concurrent(PARALLEL, |(index, size)| {
+            let source = manifest.sources[&index].clone();
+            let have = have.get(&index).cloned();
+            let moved = moved.clone();
+            async move {
+                let mut s = conn
+                    .open_uni()
+                    .await
+                    .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
+                send_file(&mut s, index, source, size, have, moved).await
+            }
+        })
+        .await
+}
+
+async fn send_file(
+    s: &mut SendStream,
+    index: u32,
+    source: PathBuf,
+    size: u64,
+    have: Option<Have>,
+    moved: Arc<AtomicU64>,
+) -> Result<()> {
+    let (tx, mut rx) = mpsc::channel::<Bytes>(QUEUE);
+    let reader =
+        tokio::task::spawn_blocking(move || read_file(&source, index, size, have, &tx, &moved));
+    let lost = |e: iroh::endpoint::WriteError| HopError::ConnectionLost(e.to_string());
+    while let Some(chunk) = rx.recv().await {
+        s.write_chunk(chunk).await.map_err(lost)?;
+    }
+    // A read error must not look like a complete file: only finish on success.
+    reader
+        .await
+        .map_err(|e| HopError::Protocol(e.to_string()))??;
+    s.finish()
+        .map_err(|e| HopError::ConnectionLost(e.to_string()))
+}
+
+/// Emits a header (index, start offset), the bytes, then the whole-file hash.
+fn read_file(
+    path: &Path,
+    index: u32,
+    size: u64,
+    have: Option<Have>,
+    tx: &mpsc::Sender<Bytes>,
+    moved: &AtomicU64,
+) -> Result<()> {
+    let err = |e: std::io::Error| HopError::file(path, e);
+    let mut file = fs::File::open(path).map_err(err)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut start = 0;
+    if let Some(h) = have.filter(|h| h.offset > 0 && h.offset <= size) {
+        std::io::copy(&mut (&mut file).take(h.offset), &mut hasher).map_err(err)?;
+        if hasher.count() == h.offset && *hasher.finalize().as_bytes() == h.hash {
+            start = h.offset;
+        } else {
+            tracing::info!(
+                index,
+                "partial copy differs, sending the file from the start"
+            );
+            hasher = blake3::Hasher::new();
+            file.seek(SeekFrom::Start(0)).map_err(err)?;
+        }
+    }
+    let mut header = Vec::with_capacity(HEADER);
+    header.extend(index.to_be_bytes());
+    header.extend(start.to_be_bytes());
+    if tx.blocking_send(header.into()).is_err() {
+        return Ok(());
+    }
+    moved.fetch_add(start, Relaxed);
+    let mut left = size - start;
+    while left > 0 {
+        let mut buf = vec![0; left.min(CHUNK as u64) as usize];
+        file.read_exact(&mut buf)
+            .map_err(|_| HopError::file(path, "it changed while being sent"))?;
+        hasher.update(&buf);
+        left -= buf.len() as u64;
+        let n = buf.len() as u64;
+        if tx.blocking_send(buf.into()).is_err() {
+            return Ok(()); // The network side has already failed and reports why.
+        }
+        moved.fetch_add(n, Relaxed);
+    }
+    tx.blocking_send(Bytes::copy_from_slice(hasher.finalize().as_bytes()))
+        .ok();
+    Ok(())
+}
+
+fn staged(dir: &Path, index: u32) -> PathBuf {
+    dir.join(index.to_string())
+}
+
+/// Hashes what an earlier attempt left behind. Blocking.
+pub fn scan_partial(dir: &Path, items: &[Item]) -> Vec<Have> {
+    let mut out = vec![];
+    for (i, item) in items.iter().enumerate() {
+        let Item::File { size, .. } = item else {
+            continue;
+        };
+        let index = i as u32;
+        let Ok(file) = fs::File::open(staged(dir, index)) else {
+            continue;
+        };
+        let mut hasher = blake3::Hasher::new();
+        if std::io::copy(&mut file.take(*size), &mut hasher).is_ok() && hasher.count() > 0 {
+            out.push(Have {
+                index,
+                offset: hasher.count(),
+                hash: *hasher.finalize().as_bytes(),
+            });
+        }
+    }
+    out
+}
+
+pub async fn receive_files(
+    conn: &Connection,
+    items: &[Item],
+    dir: &Path,
+    moved: Arc<AtomicU64>,
+) -> Result<()> {
+    let sizes: HashMap<u32, u64> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            Item::File { size, .. } => Some((i as u32, *size)),
+            _ => None,
+        })
+        .collect();
+    let count = sizes.len();
+    let waiting = Arc::new(std::sync::Mutex::new(sizes));
+    stream::iter(0..count)
+        .map(Ok)
+        .try_for_each_concurrent(PARALLEL, |_| {
+            let (waiting, moved) = (waiting.clone(), moved.clone());
+            async move {
+                let mut r = conn
+                    .accept_uni()
+                    .await
+                    .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
+                receive_file(&mut r, &waiting, dir, moved).await
+            }
+        })
+        .await
+}
+
+async fn receive_file(
+    r: &mut RecvStream,
+    waiting: &std::sync::Mutex<HashMap<u32, u64>>,
+    dir: &Path,
+    moved: Arc<AtomicU64>,
+) -> Result<()> {
+    let lost = |e: iroh::endpoint::ReadExactError| HopError::ConnectionLost(e.to_string());
+    let mut header = [0; HEADER];
+    r.read_exact(&mut header).await.map_err(lost)?;
+    let index = u32::from_be_bytes(header[..4].try_into().unwrap());
+    let start = u64::from_be_bytes(header[4..].try_into().unwrap());
+    // Removing it means a file can only be written once per connection.
+    let size = waiting
+        .lock()
+        .unwrap()
+        .remove(&index)
+        .filter(|size| start <= *size)
+        .ok_or_else(|| HopError::Protocol(format!("unexpected file {index} at {start}")))?;
+
+    moved.fetch_add(start, Relaxed);
+    let path = staged(dir, index);
+    let (tx, rx) = mpsc::channel::<Bytes>(QUEUE * 4);
+    let writer = tokio::task::spawn_blocking(move || write_file(&path, start, rx));
+    let mut left = size - start;
+    while left > 0 {
+        let chunk = r
+            .read_chunk(left.min(CHUNK as u64) as usize)
+            .await
+            .map_err(|e| HopError::ConnectionLost(e.to_string()))?
+            .ok_or_else(|| HopError::ConnectionLost("file ended early".into()))?;
+        left -= chunk.len() as u64;
+        moved.fetch_add(chunk.len() as u64, Relaxed);
+        if tx.send(chunk).await.is_err() {
+            break; // The writer failed; its error is picked up below.
+        }
+    }
+    drop(tx);
+    let hash = writer
+        .await
+        .map_err(|e| HopError::Protocol(e.to_string()))??;
+    let mut expected = [0; 32];
+    r.read_exact(&mut expected).await.map_err(lost)?;
+    if *hash.as_bytes() != expected {
+        fs::remove_file(staged(dir, index)).ok();
+        return Err(HopError::Corrupt(format!("hash mismatch in file {index}")));
+    }
+    Ok(())
+}
+
+fn write_file(path: &Path, start: u64, mut rx: mpsc::Receiver<Bytes>) -> Result<blake3::Hash> {
+    let err = |e: std::io::Error| HopError::file(path, e);
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(err)?;
+    let mut hasher = blake3::Hasher::new();
+    // Rehash the kept part rather than trusting that it hasn't changed.
+    std::io::copy(&mut (&mut file).take(start), &mut hasher).map_err(err)?;
+    if hasher.count() != start {
+        return Err(HopError::Corrupt(
+            "partial file is shorter than expected".into(),
+        ));
+    }
+    file.set_len(start).map_err(err)?;
+    file.seek(SeekFrom::Start(start)).map_err(err)?;
+    let mut file = std::io::BufWriter::with_capacity(1024 * 1024, file);
+    while let Some(chunk) = rx.blocking_recv() {
+        hasher.update(&chunk);
+        file.write_all(&chunk).map_err(err)?;
+    }
+    file.flush().map_err(err)?;
+    Ok(hasher.finalize())
+}
+
+/// Moves verified files into place and returns the top-level results. Blocking.
+pub fn place(dir: &Path, items: &[Item], download_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut placer = Placer::new(download_dir);
+    let mut out = vec![];
+    for (i, item) in items.iter().enumerate() {
+        let (raw, target) = match item {
+            Item::Dir { path } => (path, placer.dir(&safe_relative(path)?)),
+            Item::File { path, modified, .. } => {
+                let from = staged(dir, i as u32);
+                if let (Some(secs), Ok(f)) = (modified, fs::File::options().write(true).open(&from))
+                    && let Some(t) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(*secs))
+                {
+                    f.set_modified(t).ok();
+                }
+                (path, placer.file(&from, &safe_relative(path)?))
+            }
+            Item::Text { .. } => continue,
+        };
+        let target = target.map_err(|e| HopError::file(raw, e))?;
+        if !raw.contains('/') {
+            out.push(target);
+        }
+    }
+    Ok(out)
+}

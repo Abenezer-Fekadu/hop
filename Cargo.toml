@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/hop-core", "crates/hop-cli", "app/src-tauri"]
+default-members = ["crates/hop-core", "crates/hop-cli"]
+
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+
+[workspace.dependencies]
+hop-core = { path = "crates/hop-core" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal", "io-util"] }
+tracing = "0.1"
+
+# Crypto and hashing are unusably slow unoptimised, so keep dependencies fast in dev builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

@@ -1,0 +1,52 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#eef2ec, #0d1713);
+  --card: light-dark(#fbfcfa, #15221c);
+  --line: light-dark(#d3dcd2, #26382f);
+  --ink: light-dark(#10231c, #e6efe8);
+  --soft: light-dark(#52655b, #97ab9f);
+  --go: light-dark(#14734a, #63d69c);
+  --on-go: light-dark(#ffffff, #0a1f15);
+  --tint: light-dark(#dcebe0, #1b3328);
+  --bad: light-dark(#a8321f, #ff9c87);
+  --warn: light-dark(#86590a, #eec063);
+  --dot: #f2b91d;
+  --round: 16px;
+  font: 16px/1.45 "Instrument Sans Variable", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+* { box-sizing: border-box; }
+body { margin: 0; -webkit-user-select: none; user-select: none; }
+h1, h2, p { margin: 0; }
+h2 { font-size: 1rem; font-weight: 600; }
+.soft { color: var(--soft); }
+.small { font-size: 0.875rem; }
+.select { -webkit-user-select: text; user-select: text; }
+
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  min-height: 44px; padding: 0 16px; border-radius: 12px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); font-weight: 550;
+}
+button:hover { border-color: var(--soft); }
+button:active { transform: translateY(1px); }
+button:disabled { opacity: 0.5; cursor: default; transform: none; }
+button.go { background: var(--go); border-color: var(--go); color: var(--on-go); }
+button.go:hover:not(:disabled) { filter: brightness(1.08); }
+button.plain { border-color: transparent; background: none; }
+button.plain:hover { background: var(--tint); }
+:focus-visible { outline: 2px solid var(--go); outline-offset: 2px; }
+
+input:not([type="checkbox"]), textarea {
+  width: 100%; padding: 10px 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--card); min-height: 44px;
+  -webkit-user-select: text; user-select: text;
+}
+input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--go); flex: none; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stack { display: grid; gap: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,280 @@
+//! Two real devices talking over loopback.
+
+use std::{fs, path::Path, time::Duration};
+
+use hop_core::{Config, Decision, Event, Network, Node, Outgoing, Settings, doctor};
+use tempfile::TempDir;
+use tokio::sync::broadcast::Receiver;
+
+struct Dev {
+    node: Node,
+    events: Receiver<Event>,
+    dir: TempDir,
+}
+
+impl Dev {
+    async fn new(name: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = dir.path().join("downloads");
+        fs::create_dir(&downloads).unwrap();
+        let node = Node::start(Config {
+            data_dir: dir.path().join("data"),
+            defaults: Settings {
+                device_name: name.into(),
+                download_dir: downloads,
+                ..Default::default()
+            },
+            network: Network::Loopback,
+        })
+        .await
+        .unwrap();
+        let events = node.events();
+        Self { node, events, dir }
+    }
+
+    fn downloads(&self) -> std::path::PathBuf {
+        self.dir.path().join("downloads")
+    }
+
+    async fn until<T>(&mut self, mut pick: impl FnMut(Event) -> Option<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Some(t) = pick(self.events.recv().await.unwrap()) {
+                    return t;
+                }
+            }
+        })
+        .await
+        .expect("expected event never came")
+    }
+
+    async fn offer(&mut self) -> String {
+        self.until(|e| match e {
+            Event::Offer { id, .. } => Some(id),
+            Event::Failed { message, .. } => panic!("{message}"),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn finished(&mut self) -> (Vec<std::path::PathBuf>, Vec<String>) {
+        self.until(|e| match e {
+            Event::Finished { paths, texts, .. } => Some((paths, texts)),
+            Event::Failed { code, message, .. } => panic!("{code} {message}"),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn failed(&mut self) -> String {
+        self.until(|e| match e {
+            Event::Failed { code, .. } => Some(code),
+            Event::Finished { .. } => panic!("finished"),
+            _ => None,
+        })
+        .await
+    }
+}
+
+fn file(p: &Path) -> Outgoing {
+    Outgoing::Path { path: p.into() }
+}
+
+fn noise(len: usize) -> Vec<u8> {
+    let mut out = vec![0; len];
+    blake3::Hasher::new().finalize_xof().fill(&mut out);
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_folders_files_and_text() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let trip = src.path().join("trip");
+    fs::create_dir_all(trip.join("day 1/empty")).unwrap();
+    fs::write(trip.join("day 1/été.jpg"), noise(3_000_000)).unwrap();
+    fs::write(trip.join("zero"), b"").unwrap();
+    for i in 0..200 {
+        fs::write(trip.join(format!("{i}.txt")), format!("file {i}")).unwrap();
+    }
+    let note = src.path().join("note.txt");
+    fs::write(&note, "hi").unwrap();
+    fs::write(b.downloads().join("note.txt"), "already here").unwrap();
+
+    let text = Outgoing::Text {
+        text: "https://example.com".into(),
+    };
+    a.node
+        .send(&b.node.ticket(), vec![file(&trip), file(&note), text])
+        .unwrap();
+    let id = b.offer().await;
+    assert!(b.node.respond(&id, Decision::Accept));
+    let (paths, texts) = b.finished().await;
+    a.finished().await;
+
+    assert_eq!(paths.len(), 2);
+    assert_eq!(texts, ["https://example.com"]);
+    let got = b.downloads();
+    assert_eq!(
+        fs::read(got.join("trip/day 1/été.jpg")).unwrap(),
+        noise(3_000_000)
+    );
+    assert!(got.join("trip/day 1/empty").is_dir());
+    assert_eq!(fs::read(got.join("trip/zero")).unwrap(), b"");
+    assert_eq!(fs::read(got.join("trip/199.txt")).unwrap(), b"file 199");
+    assert_eq!(fs::read(got.join("note.txt")).unwrap(), b"already here");
+    assert_eq!(fs::read(got.join("note (2).txt")).unwrap(), b"hi");
+    assert_eq!(fs::read_dir(got.join(".hop-partial")).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn declining_reaches_the_sender() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    a.node
+        .send(&b.node.ticket(), vec![Outgoing::Text { text: "x".into() }])
+        .unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Decline);
+    assert_eq!(a.failed().await, "HOP-USER-1");
+}
+
+/// A trusted device can skip the question, but only when the user turned that on.
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_and_auto_accept() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let text = || vec![Outgoing::Text { text: "x".into() }];
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::AcceptAndTrust);
+    b.finished().await;
+    a.finished().await;
+    assert_eq!(b.node.trusted().len(), 1);
+
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.finished().await;
+    a.finished().await;
+
+    let mut s = b.node.settings();
+    s.auto_accept_trusted = true;
+    b.node.save_settings(s).unwrap();
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    b.finished().await;
+    a.finished().await;
+
+    b.node.forget(&a.node.id()).unwrap();
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    b.offer().await;
+}
+
+/// Interrupt a large transfer, then send it again: it must resume and match.
+#[tokio::test(flavor = "multi_thread")]
+async fn resumes_after_interruption() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let big = src.path().join("big.bin");
+    let data = noise(300_000_000);
+    fs::write(&big, &data).unwrap();
+
+    let sent = a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.until(|e| matches!(e, Event::Progress { moved, .. } if moved > 5_000_000).then_some(()))
+        .await;
+    a.node.cancel(&sent);
+    assert_eq!(b.failed().await, "HOP-USER-2");
+    assert_eq!(a.failed().await, "HOP-USER-2");
+    assert!(!b.downloads().join("big.bin").exists());
+
+    a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+    let id = b.offer().await; // Cancelling means it has to ask again.
+    b.node.respond(&id, Decision::Accept);
+    let first = b
+        .until(|e| match e {
+            Event::Progress { moved, .. } => Some(moved),
+            Event::Finished { .. } => Some(u64::MAX),
+            _ => None,
+        })
+        .await;
+    assert!(first >= 4_000_000, "started again from {first}");
+    a.finished().await;
+    assert!(fs::read(b.downloads().join("big.bin")).unwrap() == data);
+}
+
+/// Leftovers that no longer match the source must be sent again, not trusted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_partial_that_differs_is_not_reused() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let big = src.path().join("big.bin");
+    let data = noise(200_000_000);
+    fs::write(&big, &data).unwrap();
+    let sent = a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.until(|e| matches!(e, Event::Progress { moved, .. } if moved > 5_000_000).then_some(()))
+        .await;
+    a.node.cancel(&sent);
+    b.failed().await;
+    a.failed().await;
+
+    let staging = fs::read_dir(b.downloads().join(".hop-partial"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let part = staging.path().join("0");
+    let mut bytes = fs::read(&part).unwrap();
+    bytes[1000] ^= 1;
+    fs::write(&part, bytes).unwrap();
+
+    a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.finished().await;
+    a.finished().await;
+    assert!(fs::read(b.downloads().join("big.bin")).unwrap() == data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receiver_problems_are_explained_not_retried() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    // A file where the staging folder has to go makes saving impossible.
+    fs::write(b.downloads().join(".hop-partial"), "in the way").unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let f = src.path().join("f");
+    fs::write(&f, "x").unwrap();
+    a.node.send(&b.node.ticket(), vec![file(&f)]).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    assert_eq!(a.failed().await, "HOP-REMOTE-1");
+    assert_eq!(b.failed().await, "HOP-FILE-2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_input_is_refused() {
+    let mut a = Dev::new("A").await;
+    let text = || vec![Outgoing::Text { text: "x".into() }];
+    assert_eq!(
+        a.node.send("nonsense", text()).unwrap_err().code(),
+        "HOP-CODE-1"
+    );
+    assert!(a.node.send(&a.node.ticket(), text()).is_err());
+    let b = Dev::new("B").await;
+    a.node
+        .send(&b.node.ticket(), vec![file(Path::new("/no/such/file"))])
+        .unwrap();
+    assert_eq!(a.failed().await, "HOP-FILE-2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagnostics_and_probe() {
+    let (a, b) = (Dev::new("A").await, Dev::new("B").await);
+    let code = b.node.ticket();
+    let (checks, probe) = tokio::join!(doctor::run(&a.node), doctor::probe(&a.node, &code));
+    assert_eq!(checks.len(), 5);
+    assert_eq!(checks[0].status, doctor::Status::Ok, "{checks:?}");
+    assert!(probe.unwrap().path.is_some());
+    assert!(doctor::report(&a.node, &checks).contains("Download folder"));
+}
