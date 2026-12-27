@@ -279,6 +279,27 @@ async fn cancelling_reaches_the_other_side() {
     }
 }
 
+/// The sender hanging up after a transfer is its normal end, at any moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_in_a_row_all_finish() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let text = || vec![Outgoing::Text { text: "x".into() }];
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::AcceptAndTrust);
+    b.finished().await;
+    a.finished().await;
+    let mut s = b.node.settings();
+    s.auto_accept_trusted = true;
+    b.node.save_settings(s).unwrap();
+    let count = std::env::var("HOP_TEST_COUNT").map_or(200, |n| n.parse().unwrap());
+    for _ in 0..count {
+        a.node.send(&b.node.ticket(), text()).unwrap();
+        b.finished().await;
+        a.finished().await;
+    }
+}
+
 /// Leftovers that no longer match the source must be sent again, not trusted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partial_that_differs_is_not_reused() {

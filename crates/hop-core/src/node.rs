@@ -1408,12 +1408,19 @@ async fn guarded<T>(
         ready.cancelled().await;
         hear_goodbye(conn).await
     });
-    let result = tokio::select! {
-        biased;
-        r = work => r,
-        _ = cancel.cancelled() => Err(HopError::Cancelled),
-        e = &mut told => return close(conn, Err(e)),
-        e = conn.closed() => Err(HopError::ConnectionLost(e.to_string())),
+    let result = {
+        let mut work = std::pin::pin!(work);
+        tokio::select! {
+            biased;
+            r = &mut work => r,
+            _ = cancel.cancelled() => Err(HopError::Cancelled),
+            e = &mut told => return close(conn, Err(e)),
+            // The other side also hangs up when everything has arrived, so
+            // let the work say how it went. Without a connection it ends soon.
+            e = conn.closed() => timeout(Duration::from_secs(1), work)
+                .await
+                .unwrap_or_else(|_| Err(HopError::ConnectionLost(e.to_string()))),
+        }
     };
     let result = match result {
         Err(HopError::ConnectionLost(detail)) => {
