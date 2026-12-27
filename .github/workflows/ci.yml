@@ -41,6 +41,7 @@ jobs:
       # With debug information the app is half a gigabyte.
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: symbols
+      SHOTS_IN_LOG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -68,6 +69,12 @@ jobs:
           npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
           cp $apk "$RUNNER_TEMP/new.apk"
           npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
+      - name: The second build has to count as newer
+        run: |
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          for f in old new; do "$aapt2" dump badging "$RUNNER_TEMP/$f.apk" | head -1; done
+          code() { "$aapt2" dump badging "$RUNNER_TEMP/$1.apk" | sed -n "s/^package.*versionCode='\([0-9]*\)'.*/\1/p"; }
+          [ "$(code new)" -gt "$(code old)" ] && [ "$(code old)" -gt 1 ]
       - run: npm install --no-save --prefix scripts playwright-core@1
       - name: Allow hardware acceleration
         run: |

@@ -7,7 +7,7 @@ export interface Api {
   /** Files, or one folder, chosen by the user. */
   pick(folder: boolean): Promise<Outgoing[]>;
   /** Items shared from other apps, now and later. */
-  onShared(add: (items: Outgoing[]) => void): Promise<void>;
+  onShared(add: (items: Outgoing[]) => void, failed: (e: unknown) => void): Promise<void>;
   /** Reads a QR code with the camera. Null where there is no scanner. */
   scan: ((stop: Promise<void>) => Promise<string | null>) | null;
   checkUpdate(): Promise<Available | null>;
@@ -65,9 +65,9 @@ async function native(): Promise<Api> {
       const paths = got === null ? [] : Array.isArray(got) ? got : [got];
       return paths.map((path) => ({ kind: "path", path }));
     },
-    onShared: async (add) => {
+    onShared: async (add, failed) => {
       if (!android) return;
-      const take = async () => add(await invoke<Outgoing[]>("take_shared"));
+      const take = () => invoke<Outgoing[]>("take_shared").then(add, failed);
       await listen("shared", take);
       await take();
     },

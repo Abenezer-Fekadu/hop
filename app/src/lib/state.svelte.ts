@@ -41,7 +41,7 @@ class Hop {
     await api.listen((e) => this.on(e));
     await api.onDrop((a) => (this.dragging = a), (paths) => this.add(paths.map((path) => ({ kind: "path", path }))));
     await this.refresh();
-    await api.onShared((items) => this.add(items));
+    await api.onShared((items) => this.add(items), (e) => this.show(e));
     const look = () => this.settings?.auto_update && this.checkUpdate().catch(() => {});
     void look();
     setInterval(look, 6 * 3600 * 1000);

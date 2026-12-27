@@ -22,8 +22,15 @@ const adb = (...a) => execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 <<
 const sh = (cmd) => adb("shell", cmd);
 const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
 const ok = (text) => console.log(`ok  ${text}`);
-const shot = (name) =>
-  writeFileSync(join(shots, `${name}.png`), execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26 }));
+function shot(name) {
+  const file = join(shots, `${name}.png`);
+  writeFileSync(file, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26 }));
+  // A small copy in the log, for reading results without downloading them.
+  if (process.env.SHOTS_IN_LOG) {
+    const small = execFileSync("convert", [file, "-resize", "320x", "-quality", "55", "jpg:-"]);
+    console.log(`SHOT ${name} ${small.toString("base64")}`);
+  }
+}
 function check(value, what) {
   if (!value) throw new Error(what);
 }
@@ -76,7 +83,7 @@ async function main() {
     sh("content query --uri content://media/external/file --projection _id:_display_name")
       .split("\n").find((l) => l.includes("holiday video.bin"))?.match(/_id=(\d+)/)[1]);
   sh(`am start -a android.intent.action.SEND -t application/octet-stream --grant-read-uri-permission ` +
-    `--eu android.intent.extra.STREAM content://media/external/file/${id} -n ${pkg}/.MainActivity`);
+    `-d content://media/external/file/${id} --eu android.intent.extra.STREAM content://media/external/file/${id} -n ${pkg}/.MainActivity`);
   let p = await page();
   await p.getByText("holiday video.bin").waitFor();
   shot("1-shared");

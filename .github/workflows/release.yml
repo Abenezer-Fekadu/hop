@@ -20,6 +20,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+          [ "$(jq -r .version app/package.json)" = "$version" ] || { echo "::error::app/package.json has another version"; exit 1; }
           [ -n "$HOP_SIGNING" ] || { echo "::error::The HOP_SIGNING secret is missing"; exit 1; }
 
   build:
