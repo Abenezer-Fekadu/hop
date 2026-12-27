@@ -143,6 +143,7 @@ async fn sends_from_handles() {
         size: if dir { 0 } else { 2_000_000 },
         modified: Some(1_700_000_000),
         dir,
+        thumb: None,
     };
     let entries = vec![entry("Camera", true), entry("Camera/IMG 1.jpg", false)];
     a.node
@@ -179,7 +180,7 @@ async fn trust_and_auto_accept() {
     b.node.respond(&id, Decision::AcceptAndTrust);
     b.finished().await;
     a.finished().await;
-    assert_eq!(b.node.trusted().len(), 1);
+    assert_eq!(b.node.known().iter().filter(|d| d.trusted).count(), 1);
 
     a.node.send(&b.node.ticket(), text()).unwrap();
     let id = b.offer().await;
@@ -308,4 +309,117 @@ async fn diagnostics_and_probe() {
     assert_eq!(checks[0].status, doctor::Status::Ok, "{checks:?}");
     assert!(probe.unwrap().path.is_some());
     assert!(doctor::report(&a.node, &checks).contains("Download folder"));
+}
+
+/// Either side can hold a transfer, both are told, and nothing is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_can_pause() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let big = src.path().join("big.MP4");
+    fs::write(&big, noise(600_000_000)).unwrap();
+    let sent = a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+    let got = b.offer().await;
+    b.node.respond(&got, Decision::Accept);
+    for sender_pauses in [true, false] {
+        let (me, other, id) = if sender_pauses {
+            (&mut a, &mut b, &sent)
+        } else {
+            (&mut b, &mut a, &got)
+        };
+        me.until(|e| matches!(e, Event::Progress { .. }).then_some(()))
+            .await;
+        me.node.pause(id, true);
+        other
+            .until(|e| {
+                matches!(
+                    e,
+                    Event::Paused {
+                        there: true,
+                        here: false,
+                        ..
+                    }
+                )
+                .then_some(())
+            })
+            .await;
+        // What was already on its way still lands.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let moved = |e| match e {
+            Event::Progress { moved, .. } => Some(moved),
+            Event::Finished { .. } => panic!("finished while paused"),
+            _ => None,
+        };
+        let mut fresh = b.node.events();
+        std::mem::swap(&mut b.events, &mut fresh);
+        let before = b.until(moved).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut fresh = b.node.events();
+        std::mem::swap(&mut b.events, &mut fresh);
+        assert_eq!(b.until(moved).await, before);
+        let me = if sender_pauses { &a } else { &b };
+        me.node
+            .pause(if sender_pauses { &sent } else { &got }, false);
+    }
+    let (paths, _) = b.finished().await;
+    a.finished().await;
+    assert_eq!(fs::read(&paths[0]).unwrap(), noise(600_000_000));
+
+    let (sent, got) = (a.node.history(), b.node.history());
+    assert_eq!((sent.len(), got.len()), (1, 1));
+    assert!(sent[0].sending && !got[0].sending);
+    assert_eq!(sent[0].paths, [big]);
+    assert_eq!(got[0].paths, paths);
+    assert_eq!(got[0].summary.types["mp4"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remembers_devices_and_history() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let text = || {
+        vec![Outgoing::Text {
+            text: "secret".into(),
+        }]
+    };
+    for _ in 0..2 {
+        a.node.send(&b.node.ticket(), text()).unwrap();
+        let id = b.offer().await;
+        b.node.respond(&id, Decision::Accept);
+        b.finished().await;
+        a.finished().await;
+    }
+    let known = a.node.known();
+    assert_eq!(known.len(), 1);
+    assert!(!known[0].trusted && !known[0].addresses.is_empty());
+    let id = known[0].id.to_string();
+    // Trust can't be switched on from a settings screen.
+    a.node.edit_device(&id, " Desk ", true, true).unwrap();
+    let known = a.node.known();
+    assert_eq!(known[0].shown_name(), "Desk");
+    assert!(known[0].favorite && !known[0].trusted);
+
+    // The remembered address is enough to reach it, without a code.
+    a.node.send(&id, text()).unwrap();
+    let ask = a
+        .until(|e| match e {
+            Event::Verify { id, peer, .. } => Some((id, peer.name)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(ask.1, "Desk");
+    a.node.respond(&ask.0, Decision::Accept);
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.finished().await;
+    a.finished().await;
+
+    let history = b.node.history();
+    assert_eq!(history.len(), 3);
+    b.node.pin(&history[1].id, true).unwrap();
+    b.node.clear_history(None).unwrap();
+    let left = b.node.history();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, history[1].id);
+    let saved = fs::read_to_string(b.dir.path().join("data/history.json")).unwrap();
+    assert!(!saved.contains("secret"));
 }

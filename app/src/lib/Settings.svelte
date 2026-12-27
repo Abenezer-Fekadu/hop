@@ -1,81 +1,113 @@
 <script lang="ts">
   import { api } from "./api";
-  import Sheet from "./Sheet.svelte";
+  import SavedDevice from "./SavedDevice.svelte";
+  import Segments from "./Segments.svelte";
   import { asFailure, hop } from "./state.svelte";
+  import Switch from "./Switch.svelte";
+  import { accents, theme } from "./theme.svelte";
+  import type { Settings } from "./types";
 
-  let { onclose }: { onclose: () => void } = $props();
-  let s = $state({ ...hop.settings! });
-  let busy = $state(false);
-  let problem = $state("");
+  let { s }: { s: Settings } = $props();
   let looking = $state("");
-  const phone = hop.platform === "android";
+  const phone = $derived(hop.platform === "android");
 
-  async function save() {
-    busy = true;
-    try {
-      await api.saveSettings($state.snapshot(s));
-      await hop.refresh();
-      onclose();
-    } catch (e) {
-      problem = asFailure(e).message;
-    }
-    busy = false;
+  function rename(e: Event & { currentTarget: HTMLInputElement }) {
+    const name = e.currentTarget.value.trim();
+    if (name) void hop.change({ device_name: name });
+    else e.currentTarget.value = s.device_name;
   }
-  async function folder() {
-    const [dir] = await api.pick(true);
-    if (dir?.kind === "path") s.download_dir = dir.path;
-  }
+  const folder = () =>
+    hop.try(async () => {
+      const dir = await api.chooseFolder();
+      if (dir) await hop.change({ download_dir: dir });
+    });
   async function look() {
     looking = "Checking";
     try {
-      looking = (await hop.checkUpdate()) ? "Ready to install on the main screen" : "This is the newest version";
+      looking = (await hop.checkUpdate()) ? "Ready to install on the Send screen" : "This is the newest version";
     } catch (e) {
       looking = asFailure(e).message;
     }
   }
-  async function forget(id: string) {
-    await api.forget(id);
-    await hop.refresh();
-  }
 </script>
 
-<Sheet title="Settings" {onclose}>
-  <div class="stack">
-    <label for="name">This device's name</label>
-    <input id="name" bind:value={s.device_name} maxlength="60" />
-    <div>
-      <span>Save files to</span>
-      <div class="folder"><span class="soft small">{s.download_dir}</span>{#if !phone}<button onclick={folder}>Change</button>{/if}</div>
+<div class="page">
+  <h1>Settings</h1>
+
+  <section>
+    <h2>This device</h2>
+    <label for="name">Name others see</label>
+    <input id="name" value={s.device_name} maxlength="60" onchange={rename} />
+    <div class="line">
+      <span>Address<small class="soft select">{hop.addresses.join(", ") || "Not connected"}</small></span>
+      <button onclick={() => (hop.sheet = "code")}>Show my code</button>
     </div>
-    <label class="option"><input type="checkbox" bind:checked={s.discoverable} />
-      <span>Visible to nearby devices<br /><small class="soft">Off, others need your Hop code.</small></span></label>
-    <label class="option"><input type="checkbox" bind:checked={s.internet} />
-      <span>Connect beyond this network<br /><small class="soft">May use a relay, which can't read what you send. Off, Hop never leaves your network.</small></span></label>
-    <label class="option"><input type="checkbox" bind:checked={s.auto_accept_trusted} />
-      <span>Accept from trusted devices without asking</span></label>
-    {#if phone}
-      <label class="option"><input type="checkbox" bind:checked={s.background} />
-        <span>Keep receiving in the background<br /><small class="soft">Shows a permanent notification and uses some battery. Off, Hop receives while it is open.</small></span></label>
-    {/if}
-    <label class="option"><input type="checkbox" bind:checked={s.auto_update} />
-      <span>Download updates automatically<br /><small class="soft">You choose when to install them.</small></span></label>
-    <div class="folder"><span>Version {hop.version}{looking ? `. ${looking}` : ""}</span><button onclick={look}>Check now</button></div>
-    {#if hop.trusted.length}
-      <h2>Trusted devices</h2>
-      {#each hop.trusted as d (d.id)}
-        <div class="folder"><span>{d.name}</span><button class="plain" onclick={() => forget(d.id)}>Remove</button></div>
+  </section>
+
+  <section>
+    <h2>Appearance</h2>
+    <Segments label="Brightness" options={[["system", "Automatic"], ["light", "Light"], ["dark", "Dark"]]} value={theme.mode} onchange={(mode) => theme.set({ mode })} />
+    <div class="colours" role="group" aria-label="Color">
+      {#each accents as a (a)}
+        <button class={["colour", a]} aria-pressed={theme.accent === a} onclick={() => theme.set({ accent: a })}><i></i>{a}</button>
       {/each}
+    </div>
+  </section>
+
+  <section>
+    <h2>Receiving</h2>
+    <div class="line">
+      <span>Save files to<small class="soft select">{s.download_dir}</small></span>
+      <button onclick={folder}>Change</button>
+    </div>
+    <Switch label="Accept from trusted devices without asking" on={s.auto_accept_trusted} onchange={(on) => hop.change({ auto_accept_trusted: on })} />
+    {#if phone}
+      <Switch label="Keep receiving in the background" hint="Shows a permanent notification and uses some battery." on={s.background} onchange={(on) => hop.change({ background: on })} />
     {/if}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-    <p class="soft small">Saving restarts the connection and stops any running transfer.</p>
-    <button class="go" onclick={save} disabled={busy || !s.device_name.trim()}>Save</button>
-  </div>
-</Sheet>
+  </section>
+
+  <section>
+    <h2>Connection</h2>
+    <Switch label="Visible to nearby devices" hint="Off, others need your Hop code." on={s.discoverable} onchange={(on) => hop.change({ discoverable: on })} />
+    <Switch label="Connect beyond this network" hint="May use a relay, which can't read what you send." on={s.internet} onchange={(on) => hop.change({ internet: on })} />
+    <div class="line"><span>Something not working?</span><button onclick={() => (hop.sheet = "trouble")}>Fix a problem</button></div>
+  </section>
+
+  <section>
+    <h2>Saved devices</h2>
+    {#if hop.known.length}
+      <p class="soft small">Favorites stay at the top of the Send screen, even when they aren't nearby.</p>
+      <ul>{#each hop.known as d (d.id)}<SavedDevice {d} />{/each}</ul>
+    {:else}<p class="soft">Devices you share with are saved here.</p>{/if}
+  </section>
+
+  <section>
+    <h2>History</h2>
+    <Switch label="Keep a history" hint="Stays on this device. The words of messages are never saved." on={s.keep_history} onchange={(on) => hop.change({ keep_history: on })} />
+    {#if hop.history.some((h) => !h.pinned)}
+      <div class="line"><span>Clear history<small class="soft">Keeps pinned entries and all files.</small></span><button onclick={() => hop.edit(() => api.clearHistory(null))}>Clear</button></div>
+    {/if}
+  </section>
+
+  <section>
+    <h2>Updates</h2>
+    <Switch label="Download updates automatically" hint="You choose when to install them." on={s.auto_update} onchange={(on) => hop.change({ auto_update: on })} />
+    <div class="line"><span>Version {hop.version}<small class="soft" role="status">{looking}</small></span><button onclick={look}>Check now</button></div>
+  </section>
+</div>
 
 <style>
-  .folder { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .folder span { overflow-wrap: anywhere; }
-  .option { display: flex; gap: 12px; align-items: start; }
-  small { font-size: 0.875rem; }
-  .problem { color: var(--bad); }
+  section { background: var(--card); border-radius: 22px; padding: 16px 18px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  .line { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .line > span { flex: 1; min-width: 0; }
+  small { display: block; font-size: 0.875rem; overflow-wrap: anywhere; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .colours { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .colour { display: grid; justify-items: center; gap: 6px; padding: 12px 4px 10px; text-transform: capitalize; }
+  .colour[aria-pressed="true"] { border-color: var(--go); background: var(--tint); }
+  i { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--a) 50%, var(--b) 50%); }
+  .forest { --a: #14734a; --b: #63d69c; }
+  .ocean { --a: #14629c; --b: #6dbbf0; }
+  .plum { --a: #8a3a8c; --b: #e39ee5; }
+  .clay { --a: #a8481c; --b: #f5a274; }
 </style>

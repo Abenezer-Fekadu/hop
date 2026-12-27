@@ -7,34 +7,59 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import java.io.File
+import java.io.InputStream
+import java.util.zip.ZipFile
 
 /**
- * Installs a downloaded version of Hop over this one. Android itself refuses
- * the file unless it carries the same signing key as the installed app.
+ * Installs a downloaded version of Hop over this one, or an app received in
+ * parts. Android itself refuses an update of Hop that isn't signed with the
+ * same key, and always asks the user about other apps.
  */
 object Updates {
-  /** Told how it ended, when it fails. Success replaces the running app. */
-  var onFailure: ((String) -> Unit)? = null
+  /** Told how it ended: null for success. Updating Hop ends the process instead. */
+  var onResult: ((String?) -> Unit)? = null
 
-  fun install(c: Context, apk: File) {
+  fun install(c: Context, apk: File) = session(c, c.packageName) { write ->
+    apk.inputStream().use { write("hop", it) }
+  }
+
+  /** An app that Google Play delivered in several files, sent as one archive. */
+  fun installParts(c: Context, archive: File) = session(c, null) { write ->
+    ZipFile(archive).use { zip ->
+      val parts = zip.entries().asSequence().filter { it.name.endsWith(".apk") }.toList()
+      if (parts.isEmpty()) throw IllegalArgumentException("This isn't an app")
+      parts.forEachIndexed { i, part -> zip.getInputStream(part).use { write("$i.apk", it) } }
+    }
+  }
+
+  private fun session(c: Context, self: String?, fill: ((String, InputStream) -> Unit) -> Unit) {
     val installer = c.packageManager.packageInstaller
     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-    params.setAppPackageName(c.packageName)
-    if (Build.VERSION.SDK_INT >= 31) {
-      // After the first time, Android lets an app update itself without asking.
-      params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+    if (self != null) {
+      params.setAppPackageName(self)
+      if (Build.VERSION.SDK_INT >= 31) {
+        // After the first time, Android lets an app update itself without asking.
+        params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+      }
     }
     val id = installer.createSession(params)
-    installer.openSession(id).use { session ->
-      session.openWrite("hop", 0, apk.length()).use { out ->
-        apk.inputStream().use { it.copyTo(out) }
-        session.fsync(out)
+    try {
+      installer.openSession(id).use { session ->
+        fill { name, from ->
+          session.openWrite(name, 0, -1).use { out ->
+            from.copyTo(out)
+            session.fsync(out)
+          }
+        }
+        val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+        val result = PendingIntent.getBroadcast(
+          c, id, Intent(c, InstallReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or mutable
+        )
+        session.commit(result.intentSender)
       }
-      val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-      val result = PendingIntent.getBroadcast(
-        c, id, Intent(c, InstallReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or mutable
-      )
-      session.commit(result.intentSender)
+    } catch (e: Exception) {
+      installer.abandonSession(id)
+      throw e
     }
   }
 }
@@ -48,9 +73,9 @@ class InstallReceiver : BroadcastReceiver() {
         val ask = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
         c.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
       }
-      PackageInstaller.STATUS_SUCCESS -> {}
-      PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.onFailure?.invoke("aborted")
-      else -> Updates.onFailure?.invoke(
+      PackageInstaller.STATUS_SUCCESS -> Updates.onResult?.invoke(null)
+      PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.onResult?.invoke("aborted")
+      else -> Updates.onResult?.invoke(
         intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
       )
     }

@@ -5,7 +5,7 @@
 // <new.apk>.sig must hold a signature by the key in app/src-tauri/updater.pub.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -95,15 +95,31 @@ async function main() {
   await p.getByLabel("Or paste it").fill(laptop);
   await sleep(500);
   shot("2-code");
-  await p.getByRole("button", { name: "Send", exact: true }).click();
+  await p.locator("dialog").getByRole("button", { name: "Send", exact: true }).click();
   await p.getByRole("heading", { name: "Sent to Test laptop" }).waitFor({ timeout: 120_000 });
   check(sha(video) === sha(join(work, "in", "holiday video.bin")), "the sent file differs");
   shot("3-sent");
   ok(`phone to laptop, 60 MB, file intact: ${receiver.out.match(/Done.*/)[0]}`);
 
+  // An installed app goes over as its installer. Choosing it comes last here:
+  // the code is given first, and what is picked then leaves right away.
+  await p.getByRole("button", { name: "Use a Hop code" }).click();
+  await p.getByLabel("Or paste it").fill(laptop);
+  await p.getByRole("button", { name: "Choose what to send" }).click();
+  await p.locator("dialog").getByRole("button", { name: "Apps" }).click();
+  await p.locator("dialog label").filter({ hasText: /^Hop/ }).click();
+  await sleep(500);
+  shot("3-apps");
+  await p.getByRole("button", { name: "Send to the scanned device" }).click();
+  await p.getByRole("heading", { name: "Sent to Test laptop" }).nth(1).waitFor({ timeout: 180_000 });
+  const installed = sh(`sha256sum $(pm path ${pkg} | cut -d: -f2)`).split(" ")[0];
+  const apk = readdirSync(join(work, "in")).find((f) => f.endsWith(".apk"));
+  check(apk && sha(join(work, "in", apk)) === installed, "the sent app differs");
+  ok(`an installed app was sent as ${apk}`);
+
   // The phone receives while the app is off screen.
   const big = join(work, "big.bin");
-  writeFileSync(big, randomBytes(400_000_000));
+  writeFileSync(big, randomBytes(1_500_000_000));
   const phone = () => invoke(p, "code").then((c) => c.text);
   let sender = start("laptop2", "send", big, "--to", await phone());
   await p.getByRole("button", { name: "Accept" }).waitFor();
@@ -113,10 +129,28 @@ async function main() {
   shot("5-receiving");
   home();
   const service = sh(`dumpsys activity services ${pkg}`).includes("isForeground=true");
+  // Pause and continue with the notification's buttons.
+  const press = (action) => sh(`run-as ${pkg} am broadcast --user 0 -a ${action} -n ${pkg}/.ActionReceiver`);
+  const notice = () => sh("dumpsys notification --noredact");
+  await until("progress in the notification", 20, () => /android\.progress=Integer \([1-9]/.test(notice()));
+  sh("cmd statusbar expand-notifications");
+  await sleep(700);
+  shot("5-notification");
+  press("pause");
+  await until("the notification to say paused", 10, () => /android\.text=String \(Paused\)/.test(notice()));
+  await until("the laptop to hear of it", 10, () => sender.out.includes("Paused"));
+  await sleep(1000);
+  const held = await invoke(p, "snapshot").then(() => sh("dumpsys notification --noredact").match(/android\.progress=Integer \((\d+)/)[1]);
+  shot("5-paused");
+  await sleep(3000);
+  check(notice().includes(`android.progress=Integer (${held})`), "it kept moving while paused");
+  press("resume");
+  sh("cmd statusbar collapse");
+  ok(`paused at ${held}% and continued from the notification`);
   check((await sender.done) === 0, `sending to the phone failed: ${sender.out}`);
   check(sh('sha256sum "/sdcard/Download/Hop/big.bin"').startsWith(sha(big)), "the received file differs");
   check(service, "no foreground service during the transfer");
-  ok(`laptop to phone, 400 MB, with Hop off screen: ${sender.out.match(/Done.*/)[0]}`);
+  ok(`laptop to phone, 1.5 GB, with Hop off screen: ${sender.out.match(/Done.*/)[0]}`);
   await until("the service to stop", 10, () => !sh(`dumpsys activity services ${pkg}`).includes("isForeground=true"));
   ok("the background service stops when the transfer is done");
 
@@ -150,10 +184,18 @@ async function main() {
   const checks = (await invoke(p, "checks")).checks;
   for (const c of checks) console.log(`      ${c.status}: ${c.name}, ${c.summary}`);
   check(!checks.some((c) => c.status === "fail"), "a self-check fails");
-  await p.getByRole("button", { name: "Settings" }).click();
+  await p.getByRole("button", { name: "History" }).click();
+  await p.getByText("holiday video.bin").first().waitFor();
   await sleep(500);
+  shot("6-history");
+  await p.getByRole("button", { name: "Settings" }).click();
+  await p.getByRole("button", { name: "Dark" }).click();
+  await p.getByRole("button", { name: "ocean" }).click();
+  await sleep(700);
   shot("6-settings");
-  await p.getByRole("button", { name: "Close" }).click();
+  sh("input keyevent BACK");
+  await p.getByRole("heading", { name: "What to send" }).waitFor();
+  ok("history, themes and the back button work");
 
   // An update appears, downloads, and replaces the app.
   const before = (await invoke(p, "snapshot")).settings.device_name + (await phone()).slice(0, 80);

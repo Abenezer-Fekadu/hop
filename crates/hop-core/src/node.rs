@@ -1,22 +1,23 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr, Watcher,
-    endpoint::{Connection, QuicTransportConfig, SendStream, VarInt, presets},
+    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
 };
 use iroh_mdns_address_lookup::DiscoveryEvent;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::{Semaphore, broadcast, oneshot},
+    sync::{Semaphore, broadcast, oneshot, watch},
     time::{Instant, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -24,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     discovery::{self, NamedMdns},
     error::{HopError, Result},
-    protocol::{self as proto, Hello, Item, Offer, Reply, Reveal, close},
-    store::{Settings, Store, TrustedDevice},
+    protocol::{self as proto, Hello, Item, Notice, Offer, Reply, Reveal, close},
+    store::{Known, Record, Settings, Store},
     ticket, transfer,
 };
 
@@ -33,6 +34,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const DECISION_TIMEOUT: Duration = Duration::from_secs(180);
 const RECONNECTS: u32 = 6;
+/// A connection that held this long earns a fresh set of retries.
+const STEADY: Duration = Duration::from_secs(30);
+/// How long a receiver waits for a dropped sender to come back.
+const COMEBACK: Duration = Duration::from_secs(90);
 /// Strangers that may be asking for attention at the same time.
 const MAX_STRANGERS: usize = 4;
 const PARTIAL_DIR: &str = ".hop-partial";
@@ -70,6 +75,9 @@ pub struct Shared {
     pub modified: Option<u64>,
     #[serde(default)]
     pub dir: bool,
+    /// A small picture for the sender's own screen. It isn't sent.
+    #[serde(default)]
+    pub thumb: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,9 +94,10 @@ pub struct Device {
     pub name: String,
     pub platform: String,
     pub trusted: bool,
+    pub favorite: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Peer {
     pub id: String,
     pub name: String,
@@ -96,13 +105,17 @@ pub struct Peer {
     pub trusted: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ItemSummary {
     pub files: usize,
+    /// Folders the user picked, not the ones inside them.
+    pub folders: usize,
     pub texts: usize,
     pub bytes: u64,
     /// A few names to show; the full list can be very long.
     pub names: Vec<String>,
+    /// Files by lowercase extension, for icons and labels.
+    pub types: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -155,6 +168,12 @@ pub enum Event {
         id: TransferId,
         attempt: u32,
     },
+    /// Either side can pause; it continues when neither wants it paused.
+    Paused {
+        id: TransferId,
+        here: bool,
+        there: bool,
+    },
     Finished {
         id: TransferId,
         paths: Vec<PathBuf>,
@@ -177,9 +196,37 @@ pub enum Decision {
     Decline,
 }
 
+/// Whether a transfer is on hold, by this side's wish or the other's.
+#[derive(Default)]
+pub(crate) struct Pause {
+    here: watch::Sender<bool>,
+    there: watch::Sender<bool>,
+}
+
+impl Pause {
+    /// Returns once neither side wants to wait.
+    pub(crate) async fn wait(&self) {
+        while *self.here.borrow() || *self.there.borrow() {
+            for side in [&self.here, &self.there] {
+                side.subscribe().wait_for(|on| !on).await.ok();
+            }
+        }
+    }
+}
+
+/// What the user can do to a running transfer.
+#[derive(Default)]
+struct Control {
+    cancel: CancellationToken,
+    pause: Pause,
+}
+
 /// A receive that may be resumed by the same peer without asking again.
 #[derive(Clone)]
 struct Session {
+    /// Stays the same across reconnects, so the user sees one transfer.
+    id: TransferId,
+    control: Arc<Control>,
     current: CancellationToken,
     lock: Arc<tokio::sync::Mutex<()>>,
     accepted: Option<Instant>,
@@ -195,11 +242,14 @@ struct Inner {
     opener: Option<Opener>,
     network: Network,
     settings: Mutex<Settings>,
-    trusted: Mutex<Vec<TrustedDevice>>,
+    known: Mutex<Vec<Known>>,
+    history: Mutex<Vec<Record>>,
+    /// Started transfers, on their way to becoming history.
+    running: Mutex<HashMap<TransferId, Record>>,
     nearby: Mutex<HashMap<EndpointId, (String, String)>>,
     events: broadcast::Sender<Event>,
     pending: Mutex<HashMap<TransferId, oneshot::Sender<Decision>>>,
-    active: Mutex<HashMap<TransferId, CancellationToken>>,
+    active: Mutex<HashMap<TransferId, Arc<Control>>>,
     sessions: Mutex<HashMap<(EndpointId, blake3::Hash), Session>>,
     strangers: Arc<Semaphore>,
 }
@@ -225,7 +275,8 @@ impl Node {
     pub async fn start(config: Config) -> Result<Self> {
         let store = Store::open(&config.data_dir)?;
         let settings = store.settings()?.unwrap_or(config.defaults);
-        let trusted = store.trusted()?;
+        let known = store.devices()?;
+        let history = store.history();
         let key = store.secret_key()?;
         let start = |e: &dyn std::fmt::Display| HopError::Start(e.to_string());
 
@@ -274,7 +325,9 @@ impl Node {
             opener: config.opener,
             network: config.network,
             settings: Mutex::new(settings),
-            trusted: Mutex::new(trusted),
+            known: Mutex::new(known),
+            history: Mutex::new(history),
+            running: Mutex::default(),
             nearby: Mutex::default(),
             events: broadcast::channel(4096).0,
             pending: Mutex::default(),
@@ -322,34 +375,104 @@ impl Node {
         Ok(())
     }
 
-    pub fn trusted(&self) -> Vec<TrustedDevice> {
-        self.0.trusted.lock().unwrap().clone()
+    /// Devices this one has dealt with: favorites first, then the latest.
+    pub fn known(&self) -> Vec<Known> {
+        let mut list = self.0.known.lock().unwrap().clone();
+        list.sort_by_key(|d| std::cmp::Reverse((d.favorite, d.last_used)));
+        list
+    }
+
+    fn change_known(&self, change: impl FnOnce(&mut Vec<Known>)) -> Result<()> {
+        let mut list = self.0.known.lock().unwrap();
+        let mut next = list.clone();
+        change(&mut next);
+        self.0.store.save_devices(&next)?;
+        *list = next;
+        Ok(())
     }
 
     pub fn forget(&self, id: &str) -> Result<()> {
-        let mut list = self.0.trusted.lock().unwrap();
-        let mut next = list.clone();
-        next.retain(|d| d.id.to_string() != id);
-        self.0.store.save_trusted(&next)?;
-        *list = next;
-        Ok(())
+        self.change_known(|list| list.retain(|d| d.id.to_string() != id))
     }
 
-    fn trust(&self, id: EndpointId, name: &str) -> Result<()> {
-        let mut list = self.0.trusted.lock().unwrap();
-        let mut next = list.clone();
-        next.retain(|d| d.id != id);
-        next.push(TrustedDevice {
-            id,
-            name: name.into(),
-        });
-        self.0.store.save_trusted(&next)?;
-        *list = next;
-        Ok(())
+    /// Applies what the user decided about a device. Trust can only be taken
+    /// away here; giving it needs the number check.
+    pub fn edit_device(&self, id: &str, label: &str, favorite: bool, trusted: bool) -> Result<()> {
+        self.change_known(|list| {
+            if let Some(d) = list.iter_mut().find(|d| d.id.to_string() == id) {
+                d.label = label.trim().chars().take(60).collect();
+                d.favorite = favorite;
+                d.trusted &= trusted;
+            }
+        })
+    }
+
+    /// Notes a device the user has agreed to deal with.
+    fn remember(
+        &self,
+        id: EndpointId,
+        hello: &Hello,
+        change: impl FnOnce(&mut Known),
+    ) -> Result<()> {
+        self.change_known(|list| {
+            let at = list.iter().position(|d| d.id == id).unwrap_or_else(|| {
+                list.push(Known {
+                    id,
+                    name: String::new(),
+                    label: String::new(),
+                    platform: String::new(),
+                    trusted: false,
+                    favorite: false,
+                    last_used: 0,
+                    addresses: vec![],
+                });
+                list.len() - 1
+            });
+            let d = &mut list[at];
+            d.name = proto::clean_name(&hello.name);
+            d.platform = clean_platform(&hello.platform);
+            d.last_used = now();
+            change(d);
+        })
+    }
+
+    fn find_known(&self, id: EndpointId) -> Option<Known> {
+        let list = self.0.known.lock().unwrap();
+        list.iter().find(|d| d.id == id).cloned()
     }
 
     fn is_trusted(&self, id: EndpointId) -> bool {
-        self.0.trusted.lock().unwrap().iter().any(|d| d.id == id)
+        self.find_known(id).is_some_and(|d| d.trusted)
+    }
+
+    /// Past transfers, newest first.
+    pub fn history(&self) -> Vec<Record> {
+        self.0.history.lock().unwrap().clone()
+    }
+
+    fn change_history(&self, change: impl FnOnce(&mut Vec<Record>)) -> Result<()> {
+        let mut list = self.0.history.lock().unwrap();
+        change(&mut list);
+        self.0.store.save_history(&mut list)
+    }
+
+    pub fn pin(&self, id: &str, pinned: bool) -> Result<()> {
+        self.change_history(|list| {
+            if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+                r.pinned = pinned;
+            }
+        })
+    }
+
+    /// Removes one record, or every unpinned one. Files stay where they are.
+    pub fn clear_history(&self, id: Option<&str>) -> Result<()> {
+        self.change_history(|list| list.retain(|r| id.map_or(r.pinned, |id| r.id != id)))
+    }
+
+    /// This device's own addresses, to show the user.
+    pub fn addresses(&self) -> Vec<String> {
+        let addr = self.0.endpoint.addr();
+        addr.ip_addrs().map(|a| a.to_string()).collect()
     }
 
     pub fn nearby(&self) -> Vec<Device> {
@@ -359,11 +482,19 @@ impl Node {
             .lock()
             .unwrap()
             .iter()
-            .map(|(id, (platform, name))| Device {
-                id: id.to_string(),
-                name: name.clone(),
-                platform: platform.clone(),
-                trusted: self.is_trusted(*id),
+            .map(|(id, (platform, name))| {
+                let known = self.find_known(*id);
+                Device {
+                    id: id.to_string(),
+                    name: known
+                        .as_ref()
+                        .map(|k| k.label.clone())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| name.clone()),
+                    platform: platform.clone(),
+                    trusted: known.as_ref().is_some_and(|k| k.trusted),
+                    favorite: known.is_some_and(|k| k.favorite),
+                }
             })
             .collect();
         out.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
@@ -389,18 +520,28 @@ impl Node {
     /// problems arrive as events carrying the returned id.
     pub fn send(&self, to: &str, items: Vec<Outgoing>) -> Result<TransferId> {
         let (addr, from_code) = match to.trim().parse::<EndpointId>() {
-            Ok(id) => (EndpointAddr::new(id), false),
+            Ok(id) => {
+                let last = self.find_known(id).map(|k| k.addresses);
+                let last = last.into_iter().flatten().map(TransportAddr::Ip);
+                (EndpointAddr::new(id).with_addrs(last), false)
+            }
             Err(_) => (ticket::decode(to)?, true),
         };
         if addr.id == self.0.endpoint.id() {
             return Err(HopError::BadTicket);
         }
-        let (id, cancel) = self.track();
+        let (id, control) = self.track();
         let (node, tid) = (self.clone(), id.clone());
+        // Only real paths can be opened again from the history.
+        let paths = items.iter().filter_map(|i| match i {
+            Outgoing::Path { path } => Some(path.clone()),
+            _ => None,
+        });
+        let paths: Vec<_> = paths.collect();
         tokio::spawn(async move {
-            let result = node.run_send(&tid, addr, from_code, items, &cancel).await;
+            let result = node.run_send(&tid, addr, from_code, items, &control).await;
             node.untrack(&tid);
-            node.report(tid, result);
+            node.report(tid, result, paths);
         });
         Ok(id)
     }
@@ -412,9 +553,27 @@ impl Node {
     }
 
     pub fn cancel(&self, id: &str) {
-        if let Some(token) = self.0.active.lock().unwrap().get(id) {
-            token.cancel();
+        if let Some(control) = self.0.active.lock().unwrap().get(id) {
+            control.cancel.cancel();
         }
+    }
+
+    /// Puts a transfer on hold or lets it continue. The other side follows.
+    pub fn pause(&self, id: &str, on: bool) {
+        let control = self.0.active.lock().unwrap().get(id).cloned();
+        if let Some(control) = control
+            && control.pause.here.send_replace(on) != on
+        {
+            self.tell_paused(id, &control.pause);
+        }
+    }
+
+    fn tell_paused(&self, id: &str, pause: &Pause) {
+        self.emit(Event::Paused {
+            id: id.into(),
+            here: *pause.here.borrow(),
+            there: *pause.there.borrow(),
+        });
     }
 
     /// Tell Hop the network may have changed. Needed on Android, where native
@@ -431,15 +590,12 @@ impl Node {
         self.0.events.send(event).ok();
     }
 
-    fn track(&self) -> (TransferId, CancellationToken) {
+    fn track(&self) -> (TransferId, Arc<Control>) {
         let id = data_encoding::HEXLOWER.encode(&proto::random::<8>());
-        let token = CancellationToken::new();
-        self.0
-            .active
-            .lock()
-            .unwrap()
-            .insert(id.clone(), token.clone());
-        (id, token)
+        let control = Arc::new(Control::default());
+        let mut active = self.0.active.lock().unwrap();
+        active.insert(id.clone(), control.clone());
+        (id, control)
     }
 
     fn untrack(&self, id: &str) {
@@ -447,7 +603,51 @@ impl Node {
         self.0.pending.lock().unwrap().remove(id);
     }
 
-    fn report(&self, id: TransferId, result: Result<Outcome>) {
+    /// Announces a transfer and starts its history record.
+    fn begin(&self, id: &str, peer: Peer, sending: bool, summary: ItemSummary) {
+        let record = Record {
+            id: id.into(),
+            at: now(),
+            sending,
+            peer: peer.clone(),
+            summary: summary.clone(),
+            paths: vec![],
+            seconds: 0.0,
+            problem: None,
+            pinned: false,
+        };
+        self.0.running.lock().unwrap().insert(id.into(), record);
+        self.emit(Event::Started {
+            id: id.into(),
+            peer,
+            sending,
+            summary,
+        });
+    }
+
+    /// Ends a transfer. `sources` are the files it came from, if it was sent.
+    fn report(&self, id: TransferId, result: Result<Outcome>, sources: Vec<PathBuf>) {
+        let record = self.0.running.lock().unwrap().remove(&id);
+        if let Some(mut record) = record.filter(|_| self.settings().keep_history) {
+            match &result {
+                Ok(done) => {
+                    record.seconds = done.seconds;
+                    record.paths = done.paths.clone();
+                }
+                Err(e) => record.problem = Some(e.to_string()),
+            }
+            if record.sending {
+                record.paths = sources;
+            }
+            let saved = self.change_history(|list| {
+                // A transfer that came back after failing keeps one record.
+                list.retain(|r| r.id != record.id);
+                list.insert(0, record);
+            });
+            if let Err(e) = saved {
+                tracing::warn!("history not saved: {e}");
+            }
+        }
         match result {
             Ok(done) => {
                 tracing::info!(id, seconds = done.seconds, "transfer finished");
@@ -476,11 +676,16 @@ impl Node {
     }
 
     fn peer(&self, id: EndpointId, hello: &Hello) -> Peer {
+        let known = self.find_known(id);
         Peer {
             id: id.to_string(),
-            name: proto::clean_name(&hello.name),
-            platform: hello.platform.chars().take(20).collect(),
-            trusted: self.is_trusted(id),
+            name: known
+                .as_ref()
+                .map(|k| k.label.clone())
+                .filter(|l| !l.is_empty())
+                .unwrap_or_else(|| proto::clean_name(&hello.name)),
+            platform: clean_platform(&hello.platform),
+            trusted: known.is_some_and(|k| k.trusted),
         }
     }
 
@@ -514,7 +719,7 @@ impl Node {
         addr: EndpointAddr,
         mut verified: bool,
         items: Vec<Outgoing>,
-        cancel: &CancellationToken,
+        control: &Control,
     ) -> Result<Outcome> {
         let opener = self.0.opener.clone();
         let build = tokio::task::spawn_blocking(move || transfer::build_manifest(&items, opener));
@@ -523,6 +728,7 @@ impl Node {
         let mut begun = false;
         let mut attempt = 0;
         loop {
+            let since = Instant::now();
             let once = self.send_once(
                 id,
                 &addr,
@@ -530,9 +736,13 @@ impl Node {
                 &mut begun,
                 session,
                 &manifest,
-                cancel,
+                control,
             );
-            match once.await {
+            let result = once.await;
+            if since.elapsed() > STEADY {
+                attempt = 0;
+            }
+            match result {
                 Err(e)
                     if begun
                         && attempt < RECONNECTS
@@ -546,7 +756,7 @@ impl Node {
                     });
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(500 << attempt.min(4))) => {}
-                        _ = cancel.cancelled() => return Err(HopError::Cancelled),
+                        _ = control.cancel.cancelled() => return Err(HopError::Cancelled),
                     }
                 }
                 other => return other,
@@ -563,7 +773,7 @@ impl Node {
         begun: &mut bool,
         session: [u8; 16],
         manifest: &Arc<transfer::Manifest>,
-        cancel: &CancellationToken,
+        control: &Control,
     ) -> Result<Outcome> {
         let connect = timeout(
             CONNECT_TIMEOUT,
@@ -573,12 +783,21 @@ impl Node {
             r = connect => r
                 .map_err(|_| HopError::Unreachable("connecting timed out".into()))?
                 .map_err(|e| HopError::Unreachable(format!("{e:#}")))?,
-            _ = cancel.cancelled() => return Err(HopError::Cancelled),
+            _ = control.cancel.cancelled() => return Err(HopError::Cancelled),
         };
-        let work = self.send_on(id, &conn, verified, begun, session, manifest);
-        guarded(&conn, cancel, work).await
+        let work = self.send_on(
+            id,
+            &conn,
+            verified,
+            begun,
+            session,
+            manifest,
+            &control.pause,
+        );
+        guarded(&conn, &control.cancel, work).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_on(
         &self,
         id: &str,
@@ -587,6 +806,7 @@ impl Node {
         begun: &mut bool,
         session: [u8; 16],
         manifest: &Arc<transfer::Manifest>,
+        pause: &Pause,
     ) -> Result<Outcome> {
         let (me, them) = (self.0.endpoint.id(), conn.remote_id());
         let (mut tx, mut rx) = conn.open_bi().await.map_err(lost)?;
@@ -611,7 +831,7 @@ impl Node {
             };
             match self.ask(id, question).await? {
                 Decision::Accept => {}
-                Decision::AcceptAndTrust => self.trust(them, &peer.name)?,
+                Decision::AcceptAndTrust => self.remember(them, &hello, |d| d.trusted = true)?,
                 Decision::Decline => return Err(HopError::Cancelled),
             }
         }
@@ -622,28 +842,28 @@ impl Node {
             items: manifest.items.clone(),
         };
         proto::write_msg(&mut tx, &offer).await?;
+        // The other side repeats a pause on every new connection.
+        pause.there.send_replace(false);
         let have = match proto::read_msg(&mut rx).await? {
             Reply::Accept { have } => have,
             Reply::Error { message } => return Err(HopError::Remote(proto::clean_name(&message))),
-            Reply::Done => return Err(HopError::Protocol("done before start".into())),
+            Reply::Done | Reply::Paused { .. } => {
+                return Err(HopError::Protocol("reply before start".into()));
+            }
         };
 
         let summary = summarise(&manifest.items);
         let total = summary.bytes;
         if !*begun {
             *begun = true;
-            self.emit(Event::Started {
-                id: id.into(),
-                peer,
-                sending: true,
-                summary,
-            });
+            self.met(them, &hello, conn);
+            self.begin(id, peer, true, summary);
         }
         let started = Instant::now();
         let moved = Arc::new(AtomicU64::new(0));
         let _ticker = self.watch(id, conn, moved.clone(), total);
         let sending = async {
-            let result = transfer::send_files(conn, manifest.clone(), have, moved).await;
+            let result = transfer::send_files(conn, manifest.clone(), have, moved, pause).await;
             if matches!(result, Err(HopError::ConnectionLost(_))) {
                 // The receiver may have stopped reading on purpose. Give its
                 // explanation, read below, time to arrive first.
@@ -652,13 +872,32 @@ impl Node {
             result
         };
         // The receiver can report a problem, such as a full disk, at any time.
-        tokio::try_join!(sending, async {
-            match proto::read_msg(&mut rx).await? {
-                Reply::Done => Ok(()),
-                Reply::Error { message } => Err(HopError::Remote(proto::clean_name(&message))),
-                Reply::Accept { .. } => Err(HopError::Protocol("second accept".into())),
+        let ended = CancellationToken::new();
+        let listening = async {
+            loop {
+                match proto::read_msg(&mut rx).await? {
+                    Reply::Done => break,
+                    Reply::Paused { on } => {
+                        pause.there.send_replace(on);
+                        self.tell_paused(id, pause);
+                    }
+                    Reply::Error { message } => {
+                        return Err(HopError::Remote(proto::clean_name(&message)));
+                    }
+                    Reply::Accept { .. } => {
+                        return Err(HopError::Protocol("second accept".into()));
+                    }
+                }
             }
-        })?;
+            ended.cancel();
+            Ok(())
+        };
+        let telling = async {
+            self.tell_pauses(id, pause, &mut tx, &ended, |on| Notice::Paused { on })
+                .await;
+            Ok(())
+        };
+        tokio::try_join!(sending, listening, telling)?;
         Ok(Outcome {
             paths: vec![],
             texts: vec![],
@@ -695,10 +934,25 @@ impl Node {
                 }
             }
         };
-        let (id, cancel) = self.track();
+        let (mut id, control) = self.track();
         let mut shown = false;
-        let work = self.receive_on(&id, &conn, &mut shown);
-        let result = guarded(&conn, &cancel, work).await;
+        let mut accepted = None;
+        let work = self.receive_on(&mut id, &conn, &control, &mut shown, &mut accepted);
+        let mut result = guarded(&conn, &control.cancel, work).await;
+        drop(_permit);
+        if let (Some(current), Err(HopError::ConnectionLost(_))) = (accepted, &result) {
+            // The sender reconnects by itself. The connection that takes over
+            // also takes over this id, and with it the job of reporting.
+            self.emit(Event::Reconnecting {
+                id: id.clone(),
+                attempt: 1,
+            });
+            tokio::select! {
+                _ = current.cancelled() => return,
+                _ = control.cancel.cancelled() => result = Err(HopError::Cancelled),
+                _ = tokio::time::sleep(COMEBACK) => {}
+            }
+        }
         self.untrack(&id);
         if matches!(result, Err(HopError::Cancelled)) {
             // Stopped on purpose, so a new attempt has to ask again.
@@ -708,11 +962,20 @@ impl Node {
         // A connection that never got as far as the screen stays in the log.
         match &result {
             Err(e) if !shown => tracing::debug!(detail = e.detail(), "dropped early: {e}"),
-            _ => self.report(id, result),
+            _ => self.report(id, result, vec![]),
         }
     }
 
-    async fn receive_on(&self, id: &str, conn: &Connection, shown: &mut bool) -> Result<Outcome> {
+    /// Sets `accepted` once the user agreed, to a token that is cancelled when
+    /// another connection continues this transfer.
+    async fn receive_on(
+        &self,
+        id: &mut TransferId,
+        conn: &Connection,
+        control: &Arc<Control>,
+        shown: &mut bool,
+        accepted: &mut Option<CancellationToken>,
+    ) -> Result<Outcome> {
         let (me, them) = (self.0.endpoint.id(), conn.remote_id());
         let handshake = async {
             let (mut tx, mut rx) = conn.accept_bi().await.map_err(lost)?;
@@ -735,7 +998,7 @@ impl Node {
         if reveal.compare {
             *shown = true;
             self.emit(Event::Verify {
-                id: id.into(),
+                id: id.clone(),
                 peer: peer.clone(),
                 code: code.clone(),
                 sending: false,
@@ -767,13 +1030,24 @@ impl Node {
                 current: CancellationToken::new(),
                 lock: Arc::default(),
                 accepted: None,
+                id: id.clone(),
+                control: control.clone(),
             });
             // An older connection of this session is dead even if we haven't
             // noticed yet, so make it let go of the files.
             s.current.cancel();
             s.current = CancellationToken::new();
+            let before = std::mem::replace(&mut s.control, control.clone());
+            if s.id != *id {
+                let mut active = self.0.active.lock().unwrap();
+                active.remove(&*id);
+                active.insert(s.id.clone(), control.clone());
+                control.pause.here.send_replace(*before.pause.here.borrow());
+                *id = s.id.clone();
+            }
             (s.accepted.is_some(), s.clone())
         };
+        let id = id.as_str();
         let accept = resuming || (peer.trusted && self.settings().auto_accept_trusted);
         if !accept {
             *shown = true;
@@ -785,28 +1059,39 @@ impl Node {
             };
             match self.ask(id, question).await? {
                 Decision::Accept => {}
-                Decision::AcceptAndTrust => self.trust(them, &peer.name)?,
+                Decision::AcceptAndTrust => self.remember(them, &hello, |d| d.trusted = true)?,
                 Decision::Decline => return Err(HopError::Declined),
             }
         }
 
         let work = async {
             let _files = session.lock.lock().await;
-            if let Some(s) = self.0.sessions.lock().unwrap().get_mut(&session_key) {
-                s.accepted = Some(Instant::now());
-            }
+            let touch = || {
+                if let Some(s) = self.0.sessions.lock().unwrap().get_mut(&session_key) {
+                    s.accepted = Some(Instant::now());
+                }
+            };
+            touch();
+            *accepted = Some(session.current.clone());
             *shown = true;
-            self.emit(Event::Started {
-                id: id.into(),
-                peer,
-                sending: false,
-                summary,
-            });
+            self.met(them, &hello, conn);
+            self.begin(id, peer, false, summary);
             let result = self
-                .receive_offer(id, conn, &mut tx, offer, total, &key)
+                .receive_offer(
+                    id,
+                    conn,
+                    &mut tx,
+                    &mut rx,
+                    &control.pause,
+                    offer,
+                    total,
+                    &key,
+                )
                 .await;
-            if result.is_ok() {
-                self.0.sessions.lock().unwrap().remove(&session_key);
+            match &result {
+                Ok(_) => drop(self.0.sessions.lock().unwrap().remove(&session_key)),
+                // It may have run for hours; the time to return starts now.
+                Err(_) => touch(),
             }
             result
         };
@@ -825,6 +1110,8 @@ impl Node {
         id: &str,
         conn: &Connection,
         tx: &mut SendStream,
+        rx: &mut RecvStream,
+        pause: &Pause,
         offer: Offer,
         total: u64,
         key: &blake3::Hash,
@@ -844,13 +1131,32 @@ impl Node {
             } else {
                 vec![]
             };
+            pause.there.send_replace(false);
             proto::write_msg(tx, &Reply::Accept { have }).await?;
 
             let moved = Arc::new(AtomicU64::new(0));
             let _ticker = self.watch(id, conn, moved.clone(), total);
             let mut paths = vec![];
             if has_files {
-                transfer::receive_files(conn, &items, &dir, moved).await?;
+                let ended = CancellationToken::new();
+                let files = async {
+                    let result = transfer::receive_files(conn, &items, &dir, moved).await;
+                    ended.cancel();
+                    result
+                };
+                // The stream ending is no news here: the files tell.
+                let listening = async {
+                    while let Ok(Notice::Paused { on }) = proto::read_msg(rx).await {
+                        pause.there.send_replace(on);
+                        self.tell_paused(id, pause);
+                    }
+                    std::future::pending().await
+                };
+                let telling = self.tell_pauses(id, pause, tx, &ended, |on| Reply::Paused { on });
+                tokio::select! {
+                    (result, ()) = async { tokio::join!(files, telling) } => result?,
+                    () = listening => {}
+                }
                 let (dir, items) = (dir.clone(), items.clone());
                 paths = tokio::task::spawn_blocking(move || {
                     let placed = transfer::place(&dir, &items, &downloads)?;
@@ -899,6 +1205,54 @@ impl Node {
                 Err(e)
             }
         }
+    }
+
+    /// Notes who this was and where it was reached.
+    fn met(&self, id: EndpointId, hello: &Hello, conn: &Connection) {
+        let addresses: Vec<SocketAddr> = conn
+            .paths()
+            .iter()
+            .filter_map(|p| match p.remote_addr() {
+                TransportAddr::Ip(a) => Some(*a),
+                _ => None,
+            })
+            .collect();
+        let saved = self.remember(id, hello, |d| {
+            if !addresses.is_empty() {
+                d.addresses = addresses;
+            }
+        });
+        if let Err(e) = saved {
+            tracing::warn!("device not remembered: {e}");
+        }
+    }
+
+    /// Passes this side's pauses on until the transfer has ended. Stops only
+    /// between messages, since half of one would garble what follows.
+    async fn tell_pauses<T: Serialize>(
+        &self,
+        id: &str,
+        pause: &Pause,
+        tx: &mut SendStream,
+        ended: &CancellationToken,
+        message: impl Fn(bool) -> T,
+    ) {
+        let mut here = pause.here.subscribe();
+        let mut on = *here.borrow_and_update();
+        if on {
+            self.tell_paused(id, pause);
+        } else if wait_change(&mut here, ended).await {
+            on = *here.borrow_and_update();
+        } else {
+            return;
+        }
+        // A failed write means the connection is gone, which others report.
+        while proto::write_msg(tx, &message(on)).await.is_ok()
+            && wait_change(&mut here, ended).await
+        {
+            on = *here.borrow_and_update();
+        }
+        ended.cancelled().await;
     }
 
     /// Emits progress ten times a second until dropped.
@@ -1006,6 +1360,23 @@ struct Outcome {
     seconds: f64,
 }
 
+async fn wait_change(rx: &mut watch::Receiver<bool>, ended: &CancellationToken) -> bool {
+    tokio::select! {
+        _ = ended.cancelled() => false,
+        changed = rx.changed() => changed.is_ok(),
+    }
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+fn clean_platform(platform: &str) -> String {
+    let letters = platform.chars().filter(char::is_ascii_alphanumeric);
+    letters.take(20).collect()
+}
+
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -1105,9 +1476,17 @@ fn summarise(items: &[Item]) -> ItemSummary {
             Item::File { path, size, .. } => {
                 s.files += 1;
                 s.bytes += size;
+                let ext = Path::new(path).extension().and_then(|e| e.to_str());
+                let ext = ext.unwrap_or_default().to_ascii_lowercase();
+                if ext.len() <= 8 && (s.types.len() < 40 || s.types.contains_key(&ext)) {
+                    *s.types.entry(ext).or_default() += 1;
+                }
                 path
             }
-            Item::Dir { path } => path,
+            Item::Dir { path } => {
+                s.folders += usize::from(!path.contains('/'));
+                path
+            }
             Item::Text { .. } => {
                 s.texts += 1;
                 continue;

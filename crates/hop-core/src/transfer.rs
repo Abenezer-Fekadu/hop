@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     error::{HopError, Result},
-    node::{Opener, Outgoing},
+    node::{Opener, Outgoing, Pause},
     paths::{Placer, safe_relative},
     protocol::{Have, Item, MAX_ITEMS, MAX_TEXT},
 };
@@ -183,6 +183,7 @@ pub async fn send_files(
     manifest: Arc<Manifest>,
     have: Vec<Have>,
     moved: Arc<AtomicU64>,
+    pause: &Pause,
 ) -> Result<()> {
     let have: HashMap<u32, Have> = have.into_iter().map(|h| (h.index, h)).collect();
     stream::iter(manifest.items.iter().enumerate())
@@ -203,12 +204,13 @@ pub async fn send_files(
                     .open_uni()
                     .await
                     .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
-                send_file(&mut s, index, source, name, size, have, moved).await
+                send_file(&mut s, index, source, name, size, have, moved, pause).await
             }
         })
         .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_file(
     s: &mut SendStream,
     index: u32,
@@ -217,6 +219,7 @@ async fn send_file(
     size: u64,
     have: Option<Have>,
     moved: Arc<AtomicU64>,
+    pause: &Pause,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<Bytes>(QUEUE);
     let reader = tokio::task::spawn_blocking(move || {
@@ -224,6 +227,7 @@ async fn send_file(
     });
     let lost = |e: iroh::endpoint::WriteError| HopError::ConnectionLost(e.to_string());
     while let Some(chunk) = rx.recv().await {
+        pause.wait().await;
         s.write_chunk(chunk).await.map_err(lost)?;
     }
     // A read error must not look like a complete file: only finish on success.

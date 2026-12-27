@@ -1,36 +1,21 @@
+/* theme.svelte.ts sets data-accent and data-shade on the root before the first paint. */
 :root {
-  color-scheme: light dark;
-  --paper: #eef2ec;
-  --card: #fbfcfa;
-  --line: #d3dcd2;
-  --ink: #10231c;
-  --soft: #52655b;
-  --go: #14734a;
-  --on-go: #ffffff;
-  --tint: #dcebe0;
-  --bad: #a8321f;
-  --warn: #86590a;
-  --dot: #f2b91d;
-  --round: 16px;
+  color-scheme: light;
+  --bad: #a8321f; --warn: #86590a; --dot: #f2b91d; --round: 18px;
   font: 16px/1.45 "Instrument Sans Variable", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0d1713;
-    --card: #15221c;
-    --line: #26382f;
-    --ink: #e6efe8;
-    --soft: #97ab9f;
-    --go: #63d69c;
-    --on-go: #0a1f15;
-    --tint: #1b3328;
-    --bad: #ff9c87;
-    --warn: #eec063;
-  }
-}
-* { box-sizing: border-box; }
+:root[data-shade="dark"] { color-scheme: dark; --bad: #ff9c87; --warn: #eec063; }
+:root[data-accent="forest"] { --paper: #eef2ec; --card: #fbfcfa; --line: #d3dcd2; --ink: #10231c; --soft: #52655b; --go: #14734a; --on-go: #ffffff; --tint: #dcebe0; }
+:root[data-accent="forest"][data-shade="dark"] { --paper: #0d1713; --card: #15221c; --line: #26382f; --ink: #e6efe8; --soft: #97ab9f; --go: #63d69c; --on-go: #0a1f15; --tint: #1b3328; }
+:root[data-accent="ocean"] { --paper: #edf2f6; --card: #fbfdfe; --line: #d0dbe4; --ink: #0f2130; --soft: #4d6373; --go: #14629c; --on-go: #ffffff; --tint: #d9e8f4; }
+:root[data-accent="ocean"][data-shade="dark"] { --paper: #0c151c; --card: #14212b; --line: #253846; --ink: #e4edf4; --soft: #94a9b8; --go: #6dbbf0; --on-go: #07202f; --tint: #193042; }
+:root[data-accent="plum"] { --paper: #f4eff4; --card: #fefcfe; --line: #e0d3e0; --ink: #291a2b; --soft: #6b5a6d; --go: #8a3a8c; --on-go: #ffffff; --tint: #f0dff0; }
+:root[data-accent="plum"][data-shade="dark"] { --paper: #171018; --card: #231a25; --line: #3c2d3f; --ink: #f0e6f1; --soft: #b09fb3; --go: #e39ee5; --on-go: #2e0f30; --tint: #38233b; }
+:root[data-accent="clay"] { --paper: #f6f0eb; --card: #fffdfb; --line: #e5d7cb; --ink: #2b1d14; --soft: #6f5c4f; --go: #a8481c; --on-go: #ffffff; --tint: #f6e2d5; }
+:root[data-accent="clay"][data-shade="dark"] { --paper: #17110d; --card: #241b15; --line: #3f3026; --ink: #f3e9e2; --soft: #b7a397; --go: #f5a274; --on-go: #36160a; --tint: #3c2618; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body { margin: 0; -webkit-user-select: none; user-select: none; }
 h1, h2, p { margin: 0; }
 h2 { font-size: 1rem; font-weight: 600; }
@@ -41,10 +26,13 @@ h2 { font-size: 1rem; font-weight: 600; }
 button, input, textarea { font: inherit; color: inherit; }
 button {
   min-height: 44px; padding: 0 16px; border-radius: 12px; cursor: pointer; white-space: nowrap;
+  transition: background 0.16s, border-color 0.16s, transform 0.16s;
   border: 1px solid var(--line); background: var(--card); font-weight: 550;
 }
-button:hover { border-color: var(--soft); }
-button:active { transform: translateY(1px); }
+@media (hover: hover) { button:hover { border-color: var(--soft); } }
+button:active { transform: scale(0.97); }
+button:has(> svg) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+button.icon { width: 44px; padding: 0; border-radius: 50%; }
 button:disabled { opacity: 0.5; cursor: default; transform: none; }
 button.go { background: var(--go); border-color: var(--go); color: var(--on-go); }
 button.go:hover:not(:disabled) { filter: brightness(1.08); }
@@ -57,7 +45,7 @@ input:not([type="checkbox"]), textarea {
   border: 1px solid var(--line); background: var(--card); min-height: 44px;
   -webkit-user-select: text; user-select: text;
 }
-input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--go); flex: none; }
+input[type="checkbox"]:not([role]) { width: 20px; height: 20px; accent-color: var(--go); flex: none; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .stack { display: grid; gap: 12px; }
 
@@ -67,4 +55,6 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--go); fle
 
 /* The camera is drawn behind a see-through page. */
 .scanning, .scanning body { background: transparent; }
-.scanning main, .scanning dialog { visibility: hidden; }
+.scanning .shell, .scanning dialog { visibility: hidden; }
+h1 { margin: 0; font-size: 1.625rem; font-weight: 650; letter-spacing: -0.02em; }
+.page { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 640px; margin: 0 auto; }

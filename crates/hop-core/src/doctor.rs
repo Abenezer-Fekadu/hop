@@ -327,7 +327,7 @@ pub fn report(node: &Node, checks: &[Check]) -> String {
         std::env::consts::ARCH,
         s.internet,
         s.discoverable,
-        node.trusted().len(),
+        node.known().iter().filter(|d| d.trusted).count(),
     );
     for c in checks {
         out += &format!("[{:?}] {}: {}\n", c.status, c.name, c.summary);

@@ -58,7 +58,7 @@ pub async fn download_update(app: AppHandle, updates: State<'_, Updates>) -> Rep
 #[tauri::command]
 pub async fn install_update(app: AppHandle, updates: State<'_, Updates>) -> Reply<()> {
     if app.state::<crate::Shared>().0.lock().unwrap().busy() {
-        return Err(HopError::Busy.into());
+        return Err(HopError::Running.into());
     }
     let slot = updates.0.lock().await;
     let found = slot.as_ref().ok_or_else(|| failed("nothing to install"))?;

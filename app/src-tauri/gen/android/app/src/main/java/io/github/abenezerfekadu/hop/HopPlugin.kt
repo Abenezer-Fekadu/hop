@@ -5,7 +5,11 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -14,16 +18,21 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
+import android.util.Size
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.graphics.drawable.toBitmap
+import androidx.core.view.WindowCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -33,9 +42,12 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 @InvokeArg
 class WatchArgs {
@@ -66,6 +78,7 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = tell("network")
         override fun onLost(network: Network) = tell("network")
       })
+    ActionReceiver.handler = ::tell
     // The app may already be on screen by the time this loads.
     multicast.acquire()
     visible = true
@@ -135,11 +148,15 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun pick(invoke: Invoke) {
-    val intent = if (invoke.getArgs().getBoolean("folder", false) == true) {
-      Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-    } else {
-      Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    val files = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    // The newer photo picker replaces file names with numbers, so photos come
+    // through the document picker too, which keeps them.
+    val intent = when (invoke.getArgs().getString("kind")) {
+      "folder" -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+      "media" -> files.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+      "audio" -> files.setType("audio/*")
+      else -> files
     }
     startActivityForResult(invoke, intent, "picked")
   }
@@ -150,11 +167,11 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     val found = JSArray()
     if (result.resultCode == Activity.RESULT_OK && data != null) {
       val single = data.data
-      if (invoke.getArgs().getBoolean("folder", false) == true) {
+      if (invoke.getArgs().getString("kind") == "folder") {
         if (single != null) found.put(selection(tree(single)))
       } else {
         val uris = uris(data.clipData).ifEmpty { listOfNotNull(single) }
-        uris.forEach { found.put(selection(listOf(describe(it)))) }
+        withPictures(uris, found)
       }
     }
     items(found)
@@ -175,13 +192,152 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
           listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
         }
       }
-      uris.forEach { found.put(selection(listOf(describe(it)))) }
+      withPictures(uris, found)
       val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
       if (uris.isEmpty() && !text.isNullOrBlank()) {
         found.put(JSObject().put("kind", "text").put("text", text))
       }
     }
     items(found)
+  }
+
+  // ---- Apps ----
+
+  private class App(val info: ApplicationInfo, val label: String, val version: String) {
+    val parts = listOf(File(info.sourceDir)) + info.splitSourceDirs.orEmpty().map(::File)
+  }
+
+  private fun app(id: String): App {
+    val pm = activity.packageManager
+    val info = pm.getApplicationInfo(id, 0)
+    return App(info, pm.getApplicationLabel(info).toString(), pm.getPackageInfo(id, 0).versionName.orEmpty())
+  }
+
+  /** Apps the user added. What came with the phone wouldn't run elsewhere. */
+  @Command
+  fun apps(invoke: Invoke) = background(invoke) {
+    val pm = activity.packageManager
+    val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val list = JSArray()
+    pm.queryIntentActivities(launch, 0).map { it.activityInfo.packageName }.distinct().map(::app)
+      .filter { it.info.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+      .sortedBy { it.label.lowercase() }
+      .forEach {
+        list.put(JSObject().apply {
+          put("id", it.info.packageName)
+          put("name", it.label)
+          put("version", it.version)
+          put("size", it.parts.sumOf(File::length))
+          put("icon", picture(pm.getApplicationIcon(it.info).toBitmap(96, 96)))
+        })
+      }
+    JSObject().apply { put("value", list) }
+  }
+
+  @Command
+  fun pickApps(invoke: Invoke) = background(invoke) {
+    val ids = invoke.getArgs().getJSONArray("ids")
+    val found = JSArray()
+    for (i in 0 until ids.length()) {
+      val app = app(ids.getString(i))
+      val name = clean("${app.label} ${app.version}".trim())
+      val icon = picture(activity.packageManager.getApplicationIcon(app.info).toBitmap(96, 96))
+      val entry = if (app.parts.size == 1) {
+        entry("package:${app.info.packageName}", "$name.apk", app.parts[0].length(), 0, false)
+      } else {
+        // Google Play splits many apps into parts. They travel as one archive,
+        // which Hop on the other phone can install.
+        val dir = File(outbox, UUID.randomUUID().toString()).apply { mkdirs() }
+        val archive = File(dir, "app.apks")
+        ZipOutputStream(archive.outputStream().buffered(1 shl 20)).use { zip ->
+          zip.setLevel(0) // They are compressed already.
+          app.parts.forEach { part ->
+            zip.putNextEntry(ZipEntry(part.name))
+            part.inputStream().use { it.copyTo(zip, 1 shl 20) }
+          }
+        }
+        entry(Uri.fromFile(archive).toString(), "$name.apks", archive.length(), 0, false)
+      }
+      found.put(selection(listOf(entry.apply { put("thumb", icon) })))
+    }
+    items(found)
+  }
+
+  private fun picture(bitmap: Bitmap): String {
+    val out = ByteArrayOutputStream()
+    @Suppress("DEPRECATION") // The newer names need Android 11.
+    bitmap.compress(Bitmap.CompressFormat.WEBP, 80, out)
+    return "data:image/webp;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+  }
+
+  /** A preview of a photo or video, where the phone has one. */
+  private fun thumbnail(uri: Uri): String? = try {
+    val type = activity.contentResolver.getType(uri).orEmpty()
+    if (Build.VERSION.SDK_INT >= 29 && (type.startsWith("image/") || type.startsWith("video/"))) {
+      picture(activity.contentResolver.loadThumbnail(uri, Size(160, 160), null))
+    } else {
+      null
+    }
+  } catch (e: Exception) {
+    null
+  }
+
+  /** For files chosen one by one. Many at once would only be slow. */
+  private fun withPictures(uris: List<Uri>, found: JSArray) = uris.forEachIndexed { i, uri ->
+    val entry = describe(uri)
+    if (i < 24) thumbnail(uri)?.let { entry.put("thumb", it) }
+    found.put(selection(listOf(entry)))
+  }
+
+  // ---- Where received files go ----
+
+  @Command
+  fun chooseFolder(invoke: Invoke) =
+    startActivityForResult(invoke, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), "chosenFolder")
+
+  @ActivityCallback
+  fun chosenFolder(invoke: Invoke, result: ActivityResult) = background(invoke) {
+    val uri = result.data?.data
+    val out = JSObject()
+    if (result.resultCode == Activity.RESULT_OK && uri != null) out.put("value", folderPath(uri))
+    out
+  }
+
+  /** The engine writes plain files, which Android allows only in some folders. */
+  private fun folderPath(tree: Uri): String {
+    val id = DocumentsContract.getTreeDocumentId(tree)
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    val folder = when {
+      id.startsWith("primary:") -> File(Environment.getExternalStorageDirectory(), id.substringAfter(':'))
+      id.startsWith("raw:") -> File(id.substringAfter(':'))
+      id == "downloads" -> downloads
+      else -> throw java.io.IOException("Choose a folder on the phone's own storage")
+    }
+    val probe = File(folder, ".hop-${UUID.randomUUID()}.bin")
+    try {
+      probe.writeText("test")
+    } catch (e: java.io.IOException) {
+      throw java.io.IOException("Android lets apps save only inside Download and Documents")
+    } finally {
+      probe.delete()
+    }
+    return folder.path
+  }
+
+  /** Paints what shows behind the system bars. */
+  @Command
+  fun appearance(invoke: Invoke) {
+    val a = invoke.getArgs()
+    val color = Color.parseColor(a.getString("color"))
+    val light = a.getBoolean("dark", false) != true
+    activity.runOnUiThread {
+      activity.window.setBackgroundDrawable(ColorDrawable(color))
+      WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
+        isAppearanceLightStatusBars = light
+        isAppearanceLightNavigationBars = light
+      }
+      invoke.resolve()
+    }
   }
 
   private fun items(found: JSArray) = JSObject().apply { put("items", found) }
@@ -285,8 +441,11 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     ) {
       throw SecurityException("Not a picked file")
     }
-    val fd = activity.contentResolver.openFileDescriptor(uri, "r")
-      ?: throw java.io.IOException("The file can't be opened")
+    val fd = (if (uri.scheme == "package") {
+      ParcelFileDescriptor.open(app(uri.schemeSpecificPart).parts[0], ParcelFileDescriptor.MODE_READ_ONLY)
+    } else {
+      activity.contentResolver.openFileDescriptor(uri, "r")
+    }) ?: throw java.io.IOException("The file can't be opened")
     JSObject().apply { put("fd", fd.detachFd()) }
   }
 
@@ -302,6 +461,7 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     }
     TransferService.update(
       activity.applicationContext, keep, a.getBoolean("busy", false) == true,
+      a.getBoolean("paused", false) == true,
       a.getString("title"), a.getString("text"), a.optInt("percent", -1),
     )
     invoke.resolve()
@@ -333,6 +493,11 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun show(invoke: Invoke) {
     val file = File(invoke.getArgs().getString("path"))
+    if (file.extension.lowercase() == "apks") {
+      return installing(invoke, "Allow Hop to install apps, then tap again") {
+        Updates.installParts(activity.applicationContext, file)
+      }
+    }
     val opened = file.isFile && try {
       val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
       val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
@@ -353,25 +518,30 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   @Command
-  fun install(invoke: Invoke) {
+  fun install(invoke: Invoke) = installing(invoke, "permission") {
+    Updates.install(activity.applicationContext, File(invoke.getArgs().getString("path")))
+  }
+
+  /** Runs an installation and answers with its result. */
+  private fun installing(invoke: Invoke, notAllowed: String, start: () -> Unit) {
     if (!activity.packageManager.canRequestPackageInstalls()) {
       activity.startActivity(
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
       )
-      return invoke.reject("permission")
+      return invoke.reject(notAllowed)
     }
     var answered = false
-    Updates.onFailure = { why ->
+    Updates.onResult = { problem ->
       if (!answered) {
         answered = true
-        invoke.reject(why)
+        if (problem == null) invoke.resolve() else invoke.reject(problem)
       }
     }
     work.execute {
       try {
-        Updates.install(activity.applicationContext, File(invoke.getArgs().getString("path")))
+        start()
       } catch (e: Exception) {
-        Updates.onFailure?.invoke(e.message ?: "install failed")
+        Updates.onResult?.invoke(e.message ?: "install failed")
       }
     }
   }

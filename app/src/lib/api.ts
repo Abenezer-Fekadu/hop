@@ -1,11 +1,16 @@
-import type { Available, Check, Decision, HopEvent, Outgoing, Settings, Snapshot } from "./types";
+import { audioExtensions, mediaExtensions } from "./kinds";
+import type { AppInfo, Available, Check, Decision, HopEvent, Outgoing, PickKind, Settings, Snapshot } from "./types";
 
 export interface Api {
   listen(on: (e: HopEvent) => void): Promise<void>;
   onDrop(over: (active: boolean) => void, drop: (paths: string[]) => void): Promise<void>;
   snapshot(): Promise<Snapshot>;
-  /** Files, or one folder, chosen by the user. */
-  pick(folder: boolean): Promise<Outgoing[]>;
+  /** What the user chose, or nothing if they went back. */
+  pick(kind: PickKind): Promise<Outgoing[]>;
+  /** Where to save received files. Null if they went back. */
+  chooseFolder(): Promise<string | null>;
+  /** Installed apps that can be sent. Null on computers, whose programs can't be copied like this. */
+  apps: { list(): Promise<AppInfo[]>; pick(ids: string[]): Promise<Outgoing[]> } | null;
   /** Items shared from other apps, now and later. */
   onShared(add: (items: Outgoing[]) => void, failed: (e: unknown) => void): Promise<void>;
   /** Reads a QR code with the camera. Null where there is no scanner. */
@@ -16,6 +21,13 @@ export interface Api {
   send(to: string, items: Outgoing[]): Promise<string>;
   respond(id: string, decision: Decision): Promise<void>;
   cancel(id: string): Promise<void>;
+  pause(id: string, on: boolean): Promise<void>;
+  editDevice(id: string, label: string, favorite: boolean, trusted: boolean): Promise<void>;
+  pin(id: string, pinned: boolean): Promise<void>;
+  /** Removes one record, or all that aren't pinned. */
+  clearHistory(id: string | null): Promise<void>;
+  /** Matches the phone's own bars to the page. */
+  appearance(color: string, dark: boolean): Promise<void>;
   code(): Promise<{ text: string; svg: string }>;
   saveSettings(settings: Settings): Promise<void>;
   forget(id: string): Promise<void>;
@@ -58,13 +70,24 @@ async function native(): Promise<Api> {
       });
     },
     snapshot: () => invoke("snapshot"),
-    pick: async (folder) => {
-      if (android) return invoke("pick", { folder });
+    pick: async (kind) => {
+      if (android) return invoke("pick", { kind });
       const { open } = await import("@tauri-apps/plugin-dialog");
-      const got = await open({ multiple: true, directory: folder });
+      const folder = kind === "folder";
+      const filters =
+        kind === "media" ? [{ name: "Photos and videos", extensions: mediaExtensions }]
+        : kind === "audio" ? [{ name: "Music", extensions: audioExtensions }]
+        : [];
+      const got = await open({ multiple: true, directory: folder, filters });
       const paths = got === null ? [] : Array.isArray(got) ? got : [got];
-      return paths.map((path) => ({ kind: "path", path }));
+      return paths.map((path) => ({ kind: "path", path, folder }));
     },
+    chooseFolder: async () => {
+      if (android) return invoke("choose_folder");
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      return open({ directory: true });
+    },
+    apps: android ? { list: () => invoke("apps"), pick: (ids) => invoke("pick_apps", { ids }) } : null,
     onShared: async (add, failed) => {
       if (!android) return;
       const take = () => invoke<Outgoing[]>("take_shared").then(add, failed);
@@ -81,6 +104,11 @@ async function native(): Promise<Api> {
     send: (to, items) => invoke("send", { to, items }),
     respond: (id, decision) => invoke("respond", { id, decision }),
     cancel: (id) => invoke("cancel", { id }),
+    pause: (id, on) => invoke("pause", { id, on }),
+    editDevice: (id, label, favorite, trusted) => invoke("edit_device", { id, label, favorite, trusted }),
+    pin: (id, pinned) => invoke("pin", { id, pinned }),
+    clearHistory: (id) => invoke("clear_history", { id }),
+    appearance: async (color, dark) => void (android && (await invoke("appearance", { color, dark }))),
     code: () => invoke("code"),
     saveSettings: (settings) => invoke("save_settings", { settings }),
     forget: (id) => invoke("forget", { id }),

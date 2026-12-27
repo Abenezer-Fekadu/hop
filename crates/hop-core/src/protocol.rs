@@ -74,9 +74,24 @@ pub struct Have {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Reply {
-    Accept { have: Vec<Have> },
+    Accept {
+        have: Vec<Have>,
+    },
     Done,
-    Error { message: String },
+    Error {
+        message: String,
+    },
+    /// The receiver's user paused or continued.
+    Paused {
+        on: bool,
+    },
+}
+
+/// What the sender says after its offer.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Notice {
+    Paused { on: bool },
 }
 
 pub async fn write_msg<T: Serialize>(s: &mut SendStream, msg: &T) -> Result<()> {

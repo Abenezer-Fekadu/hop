@@ -33,6 +33,13 @@ pub fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+fn selection(reason: String) -> HopError {
+    HopError::File {
+        path: "selection".into(),
+        reason,
+    }
+}
+
 impl Phone {
     async fn call<T: DeserializeOwned>(&self, command: &str, args: Value) -> Result<T, String> {
         let reply = self.0.run_mobile_plugin_async(command, args).await;
@@ -60,21 +67,30 @@ impl Phone {
         })
     }
 
-    pub async fn items(&self, command: &str, folder: bool) -> Result<Vec<Outgoing>, HopError> {
+    pub async fn items(&self, command: &str, args: Value) -> Result<Vec<Outgoing>, HopError> {
         #[derive(Deserialize)]
         struct Reply {
             items: Vec<Outgoing>,
         }
-        let reply: Result<Reply, _> = self.call(command, json!({ "folder": folder })).await;
-        reply.map(|r| r.items).map_err(|reason| HopError::File {
-            path: "selection".into(),
-            reason,
-        })
+        let reply: Result<Reply, _> = self.call(command, args).await;
+        reply.map(|r| r.items).map_err(selection)
+    }
+
+    /// Runs a command that answers `{ "value": … }`.
+    pub async fn ask(&self, command: &str) -> Result<Value, HopError> {
+        let mut reply: Value = self.call(command, json!({})).await.map_err(selection)?;
+        Ok(reply["value"].take())
+    }
+
+    pub async fn appearance(&self, color: &str, dark: bool) {
+        self.fire("appearance", json!({ "color": color, "dark": dark }))
+            .await;
     }
 
     pub async fn service(&self, s: &Status) {
         let args = json!({
             "keep": s.keep, "busy": s.busy, "title": s.title, "text": s.text, "percent": s.percent,
+            "paused": s.paused,
         });
         self.fire("service", args).await;
     }
@@ -115,6 +131,24 @@ impl Phone {
             };
             if text.contains("shared") {
                 app.emit("shared", ())?;
+            } else if let Some(action) = ["pause", "resume", "cancel"]
+                .into_iter()
+                .find(|a| text.contains(a))
+            {
+                // A button on the notification, which covers all transfers.
+                let ids = app.state::<crate::Shared>().0.lock().unwrap().ids();
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Ok(node) = app.state::<Engine>().node().await else {
+                        return;
+                    };
+                    for id in ids {
+                        match action {
+                            "cancel" => node.cancel(&id),
+                            _ => node.pause(&id, action == "pause"),
+                        }
+                    }
+                });
             } else if text.contains("network") {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {

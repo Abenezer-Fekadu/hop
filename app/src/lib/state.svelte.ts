@@ -1,9 +1,9 @@
 import { api } from "./api";
-import type { Decision, Device, Failure, HopEvent, Outgoing, PathInfo, Settings, Summary } from "./types";
+import type { Decision, Device, Failure, HistoryRecord, HopEvent, Known, Outgoing, PathInfo, Peer, PickKind, Settings, Summary } from "./types";
 
 export interface Transfer {
   id: string;
-  peer: Device | null;
+  peer: Peer | null;
   sending: boolean;
   summary: Summary;
   phase: "waiting" | "active" | "reconnecting" | "done" | "failed";
@@ -15,13 +15,24 @@ export interface Transfer {
   paths: string[];
   texts: string[];
   failure: Failure | null;
+  /** On hold by this device, or by the other one. */
+  here: boolean;
+  there: boolean;
+  /** What to send again if it fails. */
+  again: { to: string; items: Outgoing[] } | null;
 }
 
 export type Question =
-  | { kind: "verify"; id: string; peer: Device; code: string; sending: boolean }
-  | { kind: "offer"; id: string; peer: Device; code: string; summary: Summary };
+  | { kind: "verify"; id: string; peer: Peer; code: string; sending: boolean }
+  | { kind: "offer"; id: string; peer: Peer; code: string; summary: Summary };
 
-const empty: Summary = { files: 0, texts: 0, bytes: 0, names: [] };
+const empty: Summary = { files: 0, folders: 0, texts: 0, bytes: 0, names: [], types: {} };
+
+/** Someone to send to. Favorites are listed even when they aren't around. */
+export interface Target extends Device { away: boolean }
+
+export type Tab = "send" | "history" | "settings";
+export type SheetName = "code" | "trouble" | "text" | "apps" | "what";
 
 class Hop {
   settings = $state<Settings | null>(null);
@@ -29,13 +40,29 @@ class Hop {
   version = $state("");
   update = $state<{ version: string; phase: "found" | "downloading" | "ready" | "installing"; percent: number } | null>(null);
   nearby = $state<Device[]>([]);
-  trusted = $state<{ id: string; name: string }[]>([]);
+  known = $state<Known[]>([]);
+  history = $state<HistoryRecord[]>([]);
+  id = $state("");
+  addresses = $state<string[]>([]);
+  tab = $state<Tab>("send");
+  sheet = $state<SheetName | null>(null);
+  /** A device chosen before anything to send. It gets whatever is picked next. */
+  aim = $state<Target | null>(null);
+  /** The devices ticked while sending to several, or null when not doing that. */
+  several = $state<string[] | null>(null);
   tray = $state<Outgoing[]>([]);
   transfers = $state<Transfer[]>([]);
   questions = $state<Question[]>([]);
   startError = $state<Failure | null>(null);
   notice = $state("");
   dragging = $state(false);
+  targets = $derived.by<Target[]>(() => {
+    const near = this.nearby.map((d) => ({ ...d, away: false }));
+    const away = this.known.filter((k) => k.favorite && !this.nearby.some((d) => d.id === k.id));
+    const all = [...near, ...away.map((k) => ({ ...k, name: k.label || k.name, away: true }))];
+    return all.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.away) - Number(b.away));
+  });
+  running = $derived(this.transfers.filter((t) => t.phase !== "done" && t.phase !== "failed").length);
 
   async start() {
     await api.listen((e) => this.on(e));
@@ -50,24 +77,87 @@ class Hop {
   async refresh() {
     try {
       const s = await api.snapshot();
-      Object.assign(this, { settings: s.settings, platform: s.platform, version: s.version, nearby: s.nearby, trusted: s.trusted, startError: null });
+      Object.assign(this, { settings: s.settings, platform: s.platform, version: s.version, nearby: s.nearby, known: s.known, history: s.history, id: s.id, addresses: s.addresses, startError: null });
     } catch (e) {
       this.startError = asFailure(e);
     }
   }
 
   add(items: Outgoing[]) {
+    if (this.aim) {
+      const { id } = this.aim;
+      const peer = this.aim;
+      this.aim = null;
+      if (items.length) void this.send(id, peer, items);
+      return;
+    }
+    if (items.length) this.tab = "send";
     const key = (i: Outgoing) => (i.kind === "path" ? i.path : i.kind === "shared" ? i.entries[0]?.uri || i.entries[1]?.uri : null);
     const known = new Set(this.tray.map(key));
     this.tray.push(...items.filter((i) => !key(i) || !known.has(key(i))));
   }
 
-  async pick(folder: boolean) {
+  async pick(kind: PickKind) {
+    this.sheet = null;
+    await this.try(async () => this.add(await api.pick(kind)));
+    this.aim = null;
+  }
+
+  /** Runs something the user asked for, and says so if it doesn't work. */
+  async try(work: () => Promise<unknown>): Promise<boolean> {
     try {
-      this.add(await api.pick(folder));
+      await work();
+      return true;
     } catch (e) {
       this.show(e);
+      return false;
     }
+  }
+
+  /** Saves some settings right away. */
+  async change(part: Partial<Settings>) {
+    await this.try(() => api.saveSettings({ ...($state.snapshot(this.settings) as Settings), ...part }));
+    await this.refresh();
+  }
+
+  /** Runs a change to devices or history, then shows the result. */
+  async edit(work: () => Promise<unknown>) {
+    await this.try(work);
+    await this.refresh();
+  }
+
+  choose(t: Target) {
+    if (this.several) {
+      this.several = this.several.includes(t.id) ? this.several.filter((id) => id !== t.id) : [...this.several, t.id];
+    } else if (this.tray.length) {
+      void this.send(t.id, t);
+    } else {
+      this.aim = t;
+      this.sheet = "what";
+    }
+  }
+
+  async sendToSeveral() {
+    const chosen = this.targets.filter((t) => this.several?.includes(t.id));
+    const items = $state.snapshot(this.tray) as Outgoing[];
+    this.several = null;
+    for (const t of chosen) await this.send(t.id, t, items);
+  }
+
+  again(t: Transfer) {
+    if (!t.again) return;
+    const { to, items } = t.again;
+    this.clear(t.id);
+    void this.send(to, t.peer, items);
+  }
+
+  openLabel(path: string): string {
+    if (this.platform !== "android") return "Show in folder";
+    return /\.apks?$/i.test(path) ? "Install" : "Open";
+  }
+
+  clear(id: string) {
+    this.transfers = this.transfers.filter((t) => t.id !== id);
   }
 
   show(e: unknown) {
@@ -99,26 +189,21 @@ class Hop {
     try {
       await api.installUpdate();
     } catch (e) {
-      const f = asFailure(e);
-      if (f.code === "HOP-NET-4") this.notice = "A transfer is running. Install the update when it is done.";
-      else if (f.code !== "HOP-USER-2") this.show(e);
+      if (asFailure(e).code !== "HOP-USER-2") this.show(e);
       this.update.phase = "ready";
     }
   }
 
   /** Returns false when the send couldn't start, so forms can keep their content. */
-  async send(to: string, peer: Device | null) {
-    const items = $state.snapshot(this.tray) as Outgoing[];
-    try {
+  async send(to: string, peer: Peer | null, items = $state.snapshot(this.tray) as Outgoing[]) {
+    return this.try(async () => {
       const id = await api.send(to, items);
       const t = this.transfer(id, peer, true);
-      if (peer && !t.peer) t.peer = peer;
+      t.peer ??= peer;
+      t.again = { to, items };
       this.tray = [];
-      return true;
-    } catch (e) {
-      this.show(e);
-      return false;
-    }
+      this.tab = "send";
+    });
   }
 
   async answer(q: Question, decision: Decision) {
@@ -127,12 +212,13 @@ class Hop {
     if (decision === "accept_and_trust") await this.refresh();
   }
 
-  private transfer(id: string, peer: Device | null, sending: boolean): Transfer {
+  private transfer(id: string, peer: Peer | null, sending: boolean): Transfer {
     const found = this.transfers.find((t) => t.id === id);
     if (found) return found;
     this.transfers.unshift({
       id, peer, sending, summary: empty, phase: "waiting", moved: 0, total: 0,
       speed: 0, path: null, seconds: 0, paths: [], texts: [], failure: null,
+      here: false, there: false, again: null,
     });
     return this.transfers[0]!;
   }
@@ -155,7 +241,8 @@ class Hop {
           (t) => t.id === e.id || t.peer?.id !== e.peer.id || t.failure?.code !== "HOP-NET-2",
         );
         const t = this.transfer(e.id, e.peer, e.sending);
-        Object.assign(t, { peer: e.peer, summary: e.summary, total: e.summary.bytes, phase: "active" });
+        Object.assign(t, { peer: e.peer, summary: e.summary, total: e.summary.bytes, phase: "active", failure: null });
+        if (!e.sending) this.tab = "send";
         break;
       }
       case "progress": {
@@ -164,12 +251,16 @@ class Hop {
         Object.assign(t, { moved: e.moved, total: e.total, speed: e.bytes_per_sec, path: e.path ?? t.path, phase: "active" });
         break;
       }
+      case "paused":
+        Object.assign(this.transfer(e.id, null, true), { here: e.here, there: e.there });
+        break;
       case "reconnecting":
         this.transfer(e.id, null, true).phase = "reconnecting";
         break;
       case "finished": {
         const t = this.transfer(e.id, null, true);
         Object.assign(t, { phase: "done", moved: t.total, seconds: e.seconds, paths: e.paths, texts: e.texts });
+        void this.refresh();
         break;
       }
       case "failed": {
@@ -177,6 +268,7 @@ class Hop {
         // Turning down an offer needs no card.
         if (t) Object.assign(t, { phase: "failed", failure: { code: e.code, message: e.message, hint: e.hint } });
         else if (!e.code.startsWith("HOP-USER")) this.notice = `${e.message}. ${e.hint}`;
+        void this.refresh();
       }
     }
   }
@@ -189,26 +281,3 @@ export function asFailure(e: unknown): Failure {
 }
 
 export const hop = new Hop();
-
-export function bytes(n: number): string {
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)} MB`;
-  return n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${Math.round(n)} B`;
-}
-
-export function describe(s: Summary): string {
-  const parts = [];
-  if (s.files) parts.push(`${s.files.toLocaleString()} file${s.files === 1 ? "" : "s"}, ${bytes(s.bytes)}`);
-  if (s.texts) parts.push(s.texts === 1 ? "a message" : `${s.texts} messages`);
-  return parts.join(" and ") || "a folder";
-}
-
-export function itemName(item: Outgoing): string {
-  if (item.kind === "text") return item.text;
-  if (item.kind === "path") return baseName(item.path);
-  const files = item.entries.filter((e) => !e.dir);
-  const name = item.entries[0]?.path ?? "File";
-  return item.entries[0]?.dir ? `${name} (${files.length} files)` : name;
-}
-
-export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;

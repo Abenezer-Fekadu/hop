@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { describe, hop, type Question } from "./state.svelte";
+  import Icon from "./Icon.svelte";
+  import { describe, summaryIcon } from "./kinds";
+  import { hop, type Question } from "./state.svelte";
   import Sheet from "./Sheet.svelte";
   import { api } from "./api";
 
@@ -13,10 +15,13 @@
   }
 </script>
 
-<Sheet title={q.kind === "offer" ? `${q.peer.name} wants to send you ${describe(q.summary)}` : q.sending ? "Is this the right device?" : `${q.peer.name} is connecting`}>
+<Sheet title={q.kind === "offer" ? `${q.peer.name} wants to send you something` : q.sending ? "Is this the right device?" : `${q.peer.name} is connecting`}>
   <div class="stack">
-    {#if q.kind === "offer" && q.summary.names.length}
-      <p class="soft names">{q.summary.names.join(", ")}</p>
+    {#if q.kind === "offer"}
+      <div class="what">
+        <span class="picture"><Icon name={summaryIcon(q.summary)} size={28} /></span>
+        <div><strong>{describe(q.summary)}</strong>{#if q.summary.names.length}<p class="soft small names">{q.summary.names.join(", ")}</p>{/if}</div>
+      </div>
     {/if}
     {#if !q.peer.trusted}
       <p class="code" aria-label="Number {q.code}">{q.code}</p>
@@ -45,5 +50,8 @@
     font-size: clamp(2.5rem, 12vw, 3.5rem); font-weight: 600; letter-spacing: 0.02em; line-height: 1.2;
     font-variant-numeric: tabular-nums; text-align: center; background: var(--tint); border-radius: var(--round); padding: 16px 0;
   }
+  .what { display: flex; gap: 14px; align-items: center; }
+  .what > div { min-width: 0; }
+  .picture { width: 56px; height: 56px; border-radius: 16px; background: var(--tint); color: var(--go); display: grid; place-items: center; flex: none; }
   .names { overflow-wrap: anywhere; }
 </style>

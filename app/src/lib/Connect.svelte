@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
-  import { scanCode } from "./Scanner.svelte";
+  import { scanAndSend, sendToCode } from "./Scanner.svelte";
   import Sheet from "./Sheet.svelte";
   import { asFailure, hop } from "./state.svelte";
 
@@ -11,20 +11,15 @@
   let copied = $state(false);
   api.code().then((c) => (mine = c)).catch((e) => (failed = asFailure(e).message));
 
-  async function send(e: SubmitEvent) {
+  function send(e: SubmitEvent) {
     e.preventDefault();
-    await hop.send(theirs, null);
     onclose();
+    sendToCode(theirs);
   }
-  async function scan() {
+  function scan() {
     // The dialog would cover the camera, so it closes first.
     onclose();
-    try {
-      const code = await scanCode();
-      if (code) await hop.send(code, null);
-    } catch (e) {
-      hop.show(e);
-    }
+    void scanAndSend();
   }
   async function copy() {
     await navigator.clipboard.writeText(mine!.text);
@@ -42,14 +37,13 @@
     {#if api.scan}
       <div class="stack to">
         <h2>To send, scan their code</h2>
-        <button class="go" onclick={scan} disabled={!hop.tray.length}>Scan with the camera</button>
+        <button class="go" onclick={scan}>Scan with the camera</button>
       </div>
     {/if}
     <form class="stack to" onsubmit={send}>
       <label for="theirs"><h2>{api.scan ? "Or paste it" : "To send, paste their code"}</h2></label>
       <input id="theirs" bind:value={theirs} placeholder="hop1…" autocomplete="off" spellcheck="false" />
-      <button class={{ go: !api.scan }} disabled={!theirs.trim() || !hop.tray.length}>Send</button>
-      {#if !hop.tray.length}<p class="soft small">Close this and add something to send first.</p>{/if}
+      <button class={{ go: !api.scan }} disabled={!theirs.trim()}>{hop.tray.length ? "Send" : "Choose what to send"}</button>
     </form>
   </div>
 </Sheet>

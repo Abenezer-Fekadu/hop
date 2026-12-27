@@ -38,6 +38,8 @@ pub enum HopError {
     Update(String),
     #[error("Android needs your permission to update Hop")]
     InstallBlocked,
+    #[error("A transfer is running")]
+    Running,
     #[error("Hop couldn't start")]
     Start(String),
 }
@@ -61,6 +63,7 @@ impl HopError {
             Self::Protocol(_) => "HOP-PROTO-1",
             Self::Update(_) => "HOP-UPD-1",
             Self::InstallBlocked => "HOP-UPD-2",
+            Self::Running => "HOP-USER-3",
             Self::Start(_) => "HOP-START-1",
         }
     }
@@ -92,6 +95,7 @@ impl HopError {
             Self::InstallBlocked => {
                 "Turn on \"Allow from this source\" for Hop, come back, and tap Install again."
             }
+            Self::Running => "Let it finish or cancel it, then try again.",
             Self::Start(_) => "Run diagnostics to see which part of the setup failed.",
         }
     }

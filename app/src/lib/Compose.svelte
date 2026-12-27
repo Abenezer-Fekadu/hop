@@ -1,19 +1,18 @@
 <script lang="ts">
-  import { hop, itemName } from "./state.svelte";
+  import { flip } from "svelte/animate";
+  import { scale } from "svelte/transition";
+  import Icon from "./Icon.svelte";
+  import { itemView } from "./kinds";
+  import { grow, move } from "./motion";
+  import { hop } from "./state.svelte";
+  import TypeTiles from "./TypeTiles.svelte";
 
-  let writing = $state(false);
-  let text = $state("");
   const touch = matchMedia("(pointer: coarse)").matches;
 
-  function addText() {
-    if (text.trim()) hop.tray.push({ kind: "text", text });
-    text = "";
-    writing = false;
-  }
   function paste(e: ClipboardEvent) {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     const got = e.clipboardData?.getData("text");
-    if (got) hop.tray.push({ kind: "text", text: got });
+    if (got) hop.add([{ kind: "text", text: got }]);
   }
 </script>
 
@@ -21,54 +20,38 @@
 
 <section aria-label="What to send">
   <h2>What to send</h2>
+  <TypeTiles />
   {#if hop.tray.length}
     <ul>
       {#each hop.tray as item, i (item)}
-        <li>
-          <span class="name">{itemName(item)}</span>
-          <button class="plain small" onclick={() => hop.tray.splice(i, 1)}
-            aria-label="Remove {item.kind === 'text' ? 'text' : itemName(item)}">Remove</button>
+        {@const v = itemView(item)}
+        <li in:scale={grow()} out:scale={grow()} animate:flip={move()}>
+          <span class="picture">{#if v.thumb}<img src={v.thumb} alt="" />{:else}<Icon name={v.icon} />{/if}</span>
+          <span class="what"><span class="name">{v.name}</span><span class="soft small label">{v.label}</span></span>
+          <button class="plain icon" onclick={() => hop.tray.splice(i, 1)} aria-label="Remove {v.name}"><Icon name="close" size={18} /></button>
         </li>
       {/each}
     </ul>
-  {:else if !writing}
-    <div class="drop">
-      {#if touch}
-        <p>Choose something to send</p>
-      {:else}
-        <p>Drop files or folders here</p>
-        <p class="soft small">You can also paste text or a link.</p>
-      {/if}
-    </div>
-  {/if}
-
-  {#if writing}
-    <!-- svelte-ignore a11y_autofocus -->
-    <textarea bind:value={text} rows="4" autofocus aria-label="Text to send" placeholder="A message, link or password"></textarea>
-    <div class="row">
-      <button class="go" onclick={addText} disabled={!text.trim()}>Add text</button>
-      <button class="plain" onclick={() => (writing = false)}>Cancel</button>
-    </div>
-  {:else}
-    <div class="row">
-      <button onclick={() => hop.pick(false)}>Add files</button>
-      <button onclick={() => hop.pick(true)}>Add folder</button>
-      <button onclick={() => (writing = true)}>Write text</button>
-    </div>
+    {#if hop.tray.length > 1}<button class="plain small all" onclick={() => (hop.tray = [])}>Remove all {hop.tray.length}</button>{/if}
+  {:else if !touch}
+    <p class="soft small">Or drop files anywhere in this window, or paste text or a link.</p>
   {/if}
 </section>
 
 <style>
-  section { display: flex; flex-direction: column; gap: 12px; }
-  .drop {
-    flex: 1; min-height: 168px; border-radius: var(--round); border: 1.5px dashed var(--line);
-    display: grid; place-content: center; text-align: center; gap: 2px; padding: 20px;
-  }
-  ul { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; flex: 1; }
+  section { display: grid; gap: 12px; align-content: start; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 300px; overflow: hidden auto; }
   li {
-    display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 2px;
-    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; padding: 6px 4px 6px 6px;
+    background: var(--card); border-radius: 14px;
   }
-  @media (pointer: coarse) { .drop { min-height: 96px; } }
-  .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .picture {
+    width: 44px; height: 44px; border-radius: 10px; background: var(--tint); color: var(--go);
+    display: grid; place-items: center; overflow: hidden; flex: none;
+  }
+  img { width: 100%; height: 100%; object-fit: cover; }
+  .what { flex: 1; min-width: 0; display: grid; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .label::first-letter { text-transform: uppercase; }
+  .all { justify-self: start; }
 </style>

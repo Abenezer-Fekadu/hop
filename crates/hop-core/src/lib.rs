@@ -19,5 +19,5 @@ pub use node::{
     Config, Decision, Device, Event, ItemSummary, Network, Node, Opener, Outgoing, PathInfo,
     PathKind, Peer, Shared, TransferId,
 };
-pub use store::{Settings, TrustedDevice};
+pub use store::{Known, Record, Settings};
 pub use ticket::qr_svg;

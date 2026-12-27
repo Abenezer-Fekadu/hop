@@ -41,6 +41,8 @@ class TransferService : Service() {
       intent?.getStringExtra("title") ?: "Hop",
       intent?.getStringExtra("text") ?: "",
       intent?.getIntExtra("percent", -1) ?: -1,
+      intent?.getBooleanExtra("busy", false) == true,
+      intent?.getBooleanExtra("paused", false) == true,
     )
     if (Build.VERSION.SDK_INT >= 29) {
       startForeground(Notices.STATUS, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -66,13 +68,16 @@ class TransferService : Service() {
   }
 
   companion object {
-    fun update(c: Context, keep: Boolean, busy: Boolean, title: String, text: String, percent: Int) {
+    fun update(
+      c: Context, keep: Boolean, busy: Boolean, paused: Boolean, title: String, text: String, percent: Int,
+    ) {
       val intent = Intent(c, TransferService::class.java)
       if (!keep) {
         c.stopService(intent)
         return
       }
-      intent.putExtra("busy", busy).putExtra("title", title).putExtra("text", text).putExtra("percent", percent)
+      intent.putExtra("busy", busy).putExtra("paused", paused)
+        .putExtra("title", title).putExtra("text", text).putExtra("percent", percent)
       try {
         c.startForegroundService(intent)
       } catch (e: IllegalStateException) {

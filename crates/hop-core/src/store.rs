@@ -1,13 +1,17 @@
 use std::{
     fs,
     io::Write,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{HopError, Result};
+use crate::{
+    error::{HopError, Result},
+    node::{ItemSummary, Peer},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,6 +28,17 @@ pub struct Settings {
     pub background: bool,
     /// Download new versions by themselves. Installing still takes a tap.
     pub auto_update: bool,
+    /// Remember finished transfers. Texts are never written down.
+    pub keep_history: bool,
+}
+
+impl Settings {
+    /// Whether going from `old` to `self` needs a new engine.
+    pub fn needs_restart(&self, old: &Self) -> bool {
+        self.device_name != old.device_name
+            || self.discoverable != old.discoverable
+            || self.internet != old.internet
+    }
 }
 
 impl Default for Settings {
@@ -36,15 +51,61 @@ impl Default for Settings {
             auto_accept_trusted: false,
             background: false,
             auto_update: true,
+            keep_history: true,
         }
     }
 }
 
+/// A device this one has exchanged something with.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrustedDevice {
+pub struct Known {
     pub id: EndpointId,
+    /// What the device calls itself.
     pub name: String,
+    /// What the user calls it, or empty.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Seconds since 1970.
+    #[serde(default)]
+    pub last_used: u64,
+    /// Where it was last reached. Only a hint: its identity is what counts.
+    #[serde(default)]
+    pub addresses: Vec<SocketAddr>,
 }
+
+impl Known {
+    pub fn shown_name(&self) -> &str {
+        match self.label.as_str() {
+            "" => &self.name,
+            label => label,
+        }
+    }
+}
+
+/// One finished or failed transfer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    pub sending: bool,
+    pub peer: Peer,
+    pub summary: ItemSummary,
+    pub paths: Vec<PathBuf>,
+    pub seconds: f64,
+    /// Why it failed, or nothing.
+    pub problem: Option<String>,
+    pub pinned: bool,
+}
+
+/// Unpinned records kept.
+const HISTORY: usize = 300;
 
 pub struct Store {
     dir: PathBuf,
@@ -84,12 +145,30 @@ impl Store {
         self.write_json("settings.json", s)
     }
 
-    pub fn trusted(&self) -> Result<Vec<TrustedDevice>> {
-        Ok(self.read_json("trusted.json")?.unwrap_or_default())
+    pub fn devices(&self) -> Result<Vec<Known>> {
+        Ok(self.read_json("devices.json")?.unwrap_or_default())
     }
 
-    pub fn save_trusted(&self, list: &[TrustedDevice]) -> Result<()> {
-        self.write_json("trusted.json", &list)
+    pub fn save_devices(&self, list: &[Known]) -> Result<()> {
+        self.write_json("devices.json", &list)
+    }
+
+    /// Newest first. Damaged history isn't worth refusing to start over.
+    pub fn history(&self) -> Vec<Record> {
+        let read = self.read_json("history.json");
+        read.inspect_err(|e| tracing::warn!("history starts empty: {e}"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn save_history(&self, list: &mut Vec<Record>) -> Result<()> {
+        let mut unpinned = 0;
+        list.retain(|r| {
+            unpinned += usize::from(!r.pinned);
+            r.pinned || unpinned <= HISTORY
+        });
+        self.write_json("history.json", list)
     }
 
     fn read_json<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {

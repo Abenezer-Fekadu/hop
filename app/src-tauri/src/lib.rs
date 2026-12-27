@@ -10,10 +10,12 @@ mod update;
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
 use hop_core::{
-    Config, Decision, Device, HopError, Network, Node, Outgoing, Settings, TrustedDevice, doctor,
+    Config, Decision, Device, HopError, Known, Network, Node, Outgoing, Record, Settings, doctor,
     logs, qr_svg,
 };
 use serde::Serialize;
+#[cfg(target_os = "android")]
+use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{RwLock, broadcast::error::RecvError};
 
@@ -55,7 +57,10 @@ impl Engine {
 struct Snapshot {
     settings: Settings,
     nearby: Vec<Device>,
-    trusted: Vec<TrustedDevice>,
+    known: Vec<Known>,
+    history: Vec<Record>,
+    id: String,
+    addresses: Vec<String>,
     platform: &'static str,
     version: String,
 }
@@ -66,7 +71,10 @@ async fn snapshot(app: AppHandle, engine: State<'_, Engine>) -> Reply<Snapshot> 
     Ok(Snapshot {
         settings: node.settings(),
         nearby: node.nearby(),
-        trusted: node.trusted(),
+        known: node.known(),
+        history: node.history(),
+        id: node.id(),
+        addresses: node.addresses(),
         platform: std::env::consts::OS,
         version: app.package_info().version.to_string(),
     })
@@ -88,6 +96,34 @@ async fn cancel(engine: State<'_, Engine>, id: String) -> Reply<()> {
     Ok(())
 }
 
+#[tauri::command]
+async fn pause(engine: State<'_, Engine>, id: String, on: bool) -> Reply<()> {
+    engine.node().await?.pause(&id, on);
+    Ok(())
+}
+
+#[tauri::command]
+async fn edit_device(
+    engine: State<'_, Engine>,
+    id: String,
+    label: String,
+    favorite: bool,
+    trusted: bool,
+) -> Reply<()> {
+    let node = engine.node().await?;
+    Ok(node.edit_device(&id, &label, favorite, trusted)?)
+}
+
+#[tauri::command]
+async fn pin(engine: State<'_, Engine>, id: String, pinned: bool) -> Reply<()> {
+    Ok(engine.node().await?.pin(&id, pinned)?)
+}
+
+#[tauri::command]
+async fn clear_history(engine: State<'_, Engine>, id: Option<String>) -> Reply<()> {
+    Ok(engine.node().await?.clear_history(id.as_deref())?)
+}
+
 #[derive(Serialize)]
 struct Code {
     text: String,
@@ -105,7 +141,14 @@ async fn code(engine: State<'_, Engine>) -> Reply<Code> {
 async fn save_settings(app: AppHandle, engine: State<'_, Engine>, settings: Settings) -> Reply<()> {
     let mut slot = engine.0.write().await;
     let old = slot.clone()?;
+    let restart = settings.needs_restart(&old.settings());
+    if restart && app.state::<Shared>().0.lock().unwrap().busy() {
+        return Err(HopError::Running.into());
+    }
     old.save_settings(settings)?;
+    if !restart {
+        return Ok(());
+    }
     // Name, visibility and internet access are fixed when the engine starts.
     old.shutdown().await;
     *slot = start(&app).await;
@@ -149,12 +192,44 @@ async fn reveal(app: AppHandle, path: PathBuf) -> Reply<()> {
     })
 }
 
-/// Opens the phone's own file or folder picker.
+/// Opens the phone's own picker for "media", "audio", "files" or a "folder".
 #[cfg(target_os = "android")]
 #[tauri::command]
-async fn pick(app: AppHandle, folder: bool) -> Reply<Vec<Outgoing>> {
+async fn pick(app: AppHandle, kind: String) -> Reply<Vec<Outgoing>> {
     let phone = phone_of(&app);
-    Ok(phone.items("pick", folder).await?)
+    Ok(phone.items("pick", json!({ "kind": kind })).await?)
+}
+
+/// The apps on this phone, for the user to choose from.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn apps(app: AppHandle) -> Reply<serde_json::Value> {
+    let phone = phone_of(&app);
+    Ok(phone.ask("apps").await?)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick_apps(app: AppHandle, ids: Vec<String>) -> Reply<Vec<Outgoing>> {
+    let phone = phone_of(&app);
+    Ok(phone.items("pickApps", json!({ "ids": ids })).await?)
+}
+
+/// Lets the user choose where received files go. Null when they went back.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn choose_folder(app: AppHandle) -> Reply<serde_json::Value> {
+    let phone = phone_of(&app);
+    Ok(phone.ask("chooseFolder").await?)
+}
+
+/// Matches the system bars to the page.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn appearance(app: AppHandle, color: String, dark: bool) -> Reply<()> {
+    let phone = phone_of(&app);
+    phone.appearance(&color, dark).await;
+    Ok(())
 }
 
 /// What another app shared with Hop since the last call.
@@ -162,7 +237,7 @@ async fn pick(app: AppHandle, folder: bool) -> Reply<Vec<Outgoing>> {
 #[tauri::command]
 async fn take_shared(app: AppHandle) -> Reply<Vec<Outgoing>> {
     let phone = phone_of(&app);
-    Ok(phone.items("takeShared", false).await?)
+    Ok(phone.items("takeShared", json!({})).await?)
 }
 
 /// Passes events to the UI and keeps the phone's notification current.
@@ -191,13 +266,39 @@ async fn follow(app: AppHandle, node: Node) {
         if let Some(status) = status.filter(|s| *s != shown) {
             #[cfg(target_os = "android")]
             phone_of(&app).service(&status).await;
+            #[cfg(desktop)]
+            show_on_taskbar(&app, &status);
             shown = status;
         }
         if let Some(event) = event {
             #[cfg(target_os = "android")]
             notify(&phone_of(&app), &event).await;
+            #[cfg(desktop)]
+            if let hop_core::Event::Offer { .. } | hop_core::Event::Verify { .. } = &event
+                && let Some(window) = app.get_webview_window("main")
+                && !window.is_focused().unwrap_or(true)
+            {
+                let kind = tauri::UserAttentionType::Informational;
+                window.request_user_attention(Some(kind)).ok();
+            }
             app.emit("hop", event).ok();
         }
+    }
+}
+
+#[cfg(desktop)]
+fn show_on_taskbar(app: &AppHandle, status: &activity::Status) {
+    use tauri::window::{ProgressBarState, ProgressBarStatus};
+    let state = ProgressBarState {
+        status: Some(match (status.percent, status.paused) {
+            (..0, _) => ProgressBarStatus::None,
+            (_, true) => ProgressBarStatus::Paused,
+            _ => ProgressBarStatus::Normal,
+        }),
+        progress: Some(status.percent.max(0) as u64),
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_progress_bar(state).ok();
     }
 }
 
@@ -322,6 +423,10 @@ pub fn run() {
             code,
             save_settings,
             forget,
+            pause,
+            edit_device,
+            pin,
+            clear_history,
             checks,
             reveal,
             update::check_update,
@@ -331,6 +436,14 @@ pub fn run() {
             pick,
             #[cfg(target_os = "android")]
             take_shared,
+            #[cfg(target_os = "android")]
+            apps,
+            #[cfg(target_os = "android")]
+            pick_apps,
+            #[cfg(target_os = "android")]
+            choose_folder,
+            #[cfg(target_os = "android")]
+            appearance,
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

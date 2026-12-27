@@ -321,6 +321,16 @@ async fn show(
                     std::io::stderr().flush().ok();
                 }
             }
+            Event::Paused { here, there, .. } => {
+                println!(
+                    "{}",
+                    if here || there {
+                        "Paused"
+                    } else {
+                        "Continuing"
+                    }
+                );
+            }
             Event::Reconnecting { attempt, .. } => {
                 println!("Connection dropped, reconnecting (try {attempt})")
             }
