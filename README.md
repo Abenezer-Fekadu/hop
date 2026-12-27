@@ -1,8 +1,28 @@
 # Hop
 
-Send files, folders and text between devices. Direct when possible, encrypted always, no account.
+Send photos, files, folders, apps and text between Windows, Linux, macOS and Android. Direct when possible, encrypted always, no account.
 
-![A device asking to send a file, with the number to compare](docs/screenshot.png)
+![Sending photos from a laptop to a phone](docs/screenshot.png)
+
+## Install
+
+From the [latest release](https://github.com/Abenezer-Fekadu/hop/releases/latest):
+
+| System | File |
+|---|---|
+| Windows | `Hop-windows-setup.exe` |
+| Linux | `Hop-linux.deb` (Debian, Ubuntu) or `Hop-linux.AppImage` |
+| Android 8 or newer | `Hop-android.apk` |
+
+Installed copies find new versions themselves and ask before installing. There is no macOS release yet, so build it from source.
+
+## Use it
+
+1. Open Hop on both devices, on the same Wi-Fi.
+2. Choose what to send, then tap the other device.
+3. The first time, check that both show the same number. Accept on the other device.
+
+To receive, Hop only has to be open with **Ready to receive** at the top. On Android it can also receive in the background, which you turn on in Settings. If a device isn't listed, scan its code or paste its Hop code.
 
 The design, security model and roadmap are in [docs/PLAN.md](docs/PLAN.md).
 
@@ -12,6 +32,12 @@ Needs Rust 1.95+, Node 22+ and the [Tauri prerequisites](https://v2.tauri.app/st
 
 ```bash
 cd app && npm install && npm run tauri dev
+```
+
+On Android, with the SDK, NDK 28.2 and `rustup target add aarch64-linux-android` in place, on a connected phone:
+
+```bash
+cd app && npm run tauri android dev
 ```
 
 UI only, in a browser, with simulated devices:
@@ -45,3 +71,9 @@ cargo build --release -p hop-cli && sudo scripts/lan-test.sh
 ```
 
 The second one needs Linux. It creates two isolated virtual devices and tests discovery, the number check, speed, and a 25-second outage in the middle of a transfer.
+
+CI also runs `scripts/android-test.mjs`, which drives the Android app on emulators: sharing, receiving, pausing and updating itself.
+
+## Release it
+
+Set the same version in `Cargo.toml` and `app/package.json`, then push a tag such as `v0.2.0`. The Release workflow builds, signs and publishes every installer. It needs the `HOP_SIGNING` secret.

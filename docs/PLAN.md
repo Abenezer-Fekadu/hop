@@ -2,7 +2,7 @@
 
 Send files, folders, text and links between any two devices. Fast, private, and clear about what went wrong when something does.
 
-"Hop" is a working title. Changing it means the product name and identifier in `app/src-tauri/tauri.conf.json`, plus the visible strings.
+"Hop" is a working title. Changing it means the product name and visible strings. The identifier `io.github.abenezerfekadu.hop` has to stay: Android and the desktop settings folder treat another one as a different app.
 
 ## Decisions
 
@@ -44,6 +44,23 @@ Rules that keep it healthy: no UI code in `hop-core`; the UI only receives event
 5. **Check and place.** Every file's BLAKE3 hash must match before it leaves the staging folder. Existing files are never overwritten.
 6. **Recover.** If the connection drops, the sender reconnects and continues from the last matching byte.
 
+Either side can pause. The connection stays open while it waits, and only the side that paused can continue. Sending to several devices is one transfer for each, so one that declines doesn't hold up the others.
+
+## What is kept on the device
+
+- **Devices** (`devices.json`): name, own label, favorite, trusted, last used and known addresses. Trust can be removed in Settings, but only the number check gives it.
+- **History** (`history.json`): the last 300 transfers plus pinned ones. The words of a text message are never stored. It can be turned off.
+
+## Android
+
+- A foreground service keeps a transfer running with the screen off, and shows its progress with Pause, Continue and Cancel. Receiving in the background is optional and uses the same service.
+- Apps are sent as their installer. An app delivered in parts goes as one `.apks` file, which Hop on the other phone installs. Parts made for one phone may not fit another.
+- Received files go to a folder in Download or Documents, because Android lets apps write nowhere else without broad access.
+
+## Updates
+
+Each release carries `latest.json` with a signature for every installer. The app checks it, downloads the update, verifies the signature against the key built into it, and then asks. Android's installer also requires the same signing key as the installed copy. Losing that key means existing Android installs can never update, so keep a backup.
+
 ## Security
 
 | Threat | Protection |
@@ -76,16 +93,16 @@ When the usual way fails, in order: nearby list, Hop code, phone hotspot, intern
 
 **1. Foundation (built).** Engine, terminal app, desktop app, diagnostics, tests. Tested on Linux so far; Windows and macOS build in CI and still need a run on real machines.
 
-**2. Phones.** The largest unknown, so it comes next.
-- Android: generate the project, hold the multicast lock, read shared files through content links, run transfers in a foreground service, appear in the share menu, scan QR codes.
+**2. Phones.**
+- Android (built): tested on emulators in CI; still needs runs on real phones, above all brands that stop background apps.
 - iOS: local network and multicast permissions (Apple must approve multicast), share extension, Files access. iOS suspends apps in the background, so long transfers need the app open.
 - Done when a 1 GB video goes both ways between Android, iPhone and a computer, and survives a locked screen on Android.
 
 **3. Any device, without installing.** A web page that opens from a QR code. iroh runs in the browser through its relay, so it stays encrypted, at lower speed. Suited to a borrowed computer or a TV.
 
-**4. Daily comfort.** Tray icon and start at login, notifications, system share menus on desktop, clipboard sync between trusted devices, several receivers at once, history, Amharic and other languages.
+**4. Daily comfort.** Built: several receivers at once, pause, history, saved devices, themes. Next: tray icon and start at login, system share menus on desktop, clipboard sync between trusted devices, Amharic and other languages.
 
-**5. Release.** Signed installers (Apple and Windows certificates cost money), auto-update, own relay, keychain storage, security review, store listings.
+**5. Release.** Built: auto-update on Windows, Linux and Android. Next: Apple and Windows certificates (they cost money; without one Windows warns about an unknown publisher), own relay, keychain storage, security review, store listings.
 
 ## Targets to hold
 
