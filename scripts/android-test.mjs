@@ -115,7 +115,7 @@ async function main() {
   await p.getByLabel("Or paste it").fill(laptop);
   await p.getByRole("button", { name: "Choose what to send" }).click();
   await p.locator("dialog").getByRole("button", { name: "Apps" }).click();
-  await p.locator("dialog label").filter({ hasText: /^Hop/ }).click();
+  await p.locator("dialog label").filter({ hasText: /^\s*Hop/ }).click();
   await sleep(500);
   shot("3-apps");
   await p.getByRole("button", { name: "Send to the scanned device" }).click();
