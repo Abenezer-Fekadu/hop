@@ -274,7 +274,7 @@ async fn cancelling_reaches_the_other_side() {
             b.node.cancel(&id);
             &mut a
         };
-        let told = tokio::time::timeout(Duration::from_secs(8), other.failed()).await;
+        let told = tokio::time::timeout(Duration::from_secs(2), other.failed()).await;
         assert_eq!(told.expect("it never heard"), "HOP-USER-2");
     }
 }

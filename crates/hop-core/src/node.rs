@@ -262,7 +262,8 @@ pub(crate) fn transport() -> QuicTransportConfig {
         .receive_window(VarInt::from_u32(64 << 20))
         .send_window(32 << 20)
         .max_concurrent_uni_streams(VarInt::from_u32(transfer::PARALLEL as u32 * 2))
-        .max_concurrent_bidi_streams(VarInt::from_u32(1))
+        // One for the transfer, one to say goodbye.
+        .max_concurrent_bidi_streams(VarInt::from_u32(2))
         .keep_alive_interval(Duration::from_secs(4))
         .max_idle_timeout(Some(Duration::from_secs(20).try_into().expect("fits")))
         .build()
