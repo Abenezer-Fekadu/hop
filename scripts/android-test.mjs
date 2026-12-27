@@ -66,12 +66,23 @@ const within = (seconds, what, work) =>
   Promise.race([work, sleep(seconds * 1000).then(() => { throw new Error(`timed out: ${what}`); })]);
 
 async function page() {
-  const [device] = await within(30, "finding the emulator", _android.devices());
-  const view = await within(90, "finding the app's page", device.webView({ pkg }));
-  const p = await within(60, "connecting to the app's page", view.page());
-  p.setDefaultTimeout(60_000);
-  await p.getByRole("heading", { name: "What to send" }).waitFor();
-  return p;
+  for (let left = 4; ; left--) {
+    let device;
+    try {
+      [device] = await within(30, "finding the emulator", _android.devices());
+      const view = await within(90, "finding the app's page", device.webView({ pkg }));
+      const p = await within(40, "connecting to the app's page", view.page());
+      p.setDefaultTimeout(60_000);
+      await p.getByRole("heading", { name: "What to send" }).waitFor();
+      return p;
+    } catch (e) {
+      // After a restart, the page found can be the one that just went away.
+      if (left === 0) throw e;
+      console.log(`      looking again: ${e.message.split("\n")[0]}`);
+      await within(10, "letting go of the emulator", device?.close()).catch(() => {});
+      await sleep(3000);
+    }
+  }
 }
 const front = () => sh(`am start -n ${pkg}/.MainActivity`);
 const home = () => sh("input keyevent HOME");
@@ -214,7 +225,9 @@ async function main() {
   const server = createServer((q, r) => r.end(q.url === "/latest.json" ? manifest : readFileSync(newApk))).listen(8787);
   sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
   sh(`am force-stop ${pkg}`);
+  await sleep(3000);
   front();
+  await sleep(3000);
   p = await page();
   await p.getByRole("button", { name: "an update is ready" }).click({ timeout: 120_000 });
   await p.getByRole("button", { name: "Install", exact: true }).waitFor();

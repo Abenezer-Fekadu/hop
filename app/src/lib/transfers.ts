@@ -19,7 +19,8 @@ export function pace(t: Transfer): string {
   if (t.phase === "reconnecting") return "It continues where it stopped";
   if (t.here) return "Paused. Nothing is lost while it waits";
   if (t.there) return "Paused on the other device";
-  if (!t.speed) return "Starting";
+  // The first moments say nothing about how fast it will go.
+  if (!t.speed || t.moved < Math.min(t.total * 0.01, 2_000_000)) return "Starting";
   const s = Math.ceil((t.total - t.moved) / t.speed);
   return `${bytes(t.speed)}/s, ${s < 60 ? `${s} s` : `${Math.ceil(s / 60)} min`} left`;
 }
