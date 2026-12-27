@@ -2,10 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -794,7 +791,10 @@ impl Node {
             manifest,
             &control.pause,
         );
-        guarded(&conn, &control.cancel, work).await
+        // The receiver opens no stream of its own, except to say goodbye.
+        let ready = CancellationToken::new();
+        ready.cancel();
+        guarded(&conn, &control.cancel, &ready, work).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -860,7 +860,7 @@ impl Node {
             self.begin(id, peer, true, summary);
         }
         let started = Instant::now();
-        let moved = Arc::new(AtomicU64::new(0));
+        let moved = Arc::new(transfer::Moved::default());
         let _ticker = self.watch(id, conn, moved.clone(), total);
         let sending = async {
             let result = transfer::send_files(conn, manifest.clone(), have, moved, pause).await;
@@ -937,8 +937,9 @@ impl Node {
         let (mut id, control) = self.track();
         let mut shown = false;
         let mut accepted = None;
-        let work = self.receive_on(&mut id, &conn, &control, &mut shown, &mut accepted);
-        let mut result = guarded(&conn, &control.cancel, work).await;
+        let ready = CancellationToken::new();
+        let work = self.receive_on(&mut id, &conn, &control, &ready, &mut shown, &mut accepted);
+        let mut result = guarded(&conn, &control.cancel, &ready, work).await;
         drop(_permit);
         if let (Some(current), Err(HopError::ConnectionLost(_))) = (accepted, &result) {
             // The sender reconnects by itself. The connection that takes over
@@ -966,6 +967,7 @@ impl Node {
         }
     }
 
+    /// Cancels `ready` when the next stream the sender opens can only be a goodbye.
     /// Sets `accepted` once the user agreed, to a token that is cancelled when
     /// another connection continues this transfer.
     async fn receive_on(
@@ -973,12 +975,14 @@ impl Node {
         id: &mut TransferId,
         conn: &Connection,
         control: &Arc<Control>,
+        ready: &CancellationToken,
         shown: &mut bool,
         accepted: &mut Option<CancellationToken>,
     ) -> Result<Outcome> {
         let (me, them) = (self.0.endpoint.id(), conn.remote_id());
         let handshake = async {
             let (mut tx, mut rx) = conn.accept_bi().await.map_err(lost)?;
+            ready.cancel();
             let hello: Hello = proto::read_hello(&mut rx).await?;
             let nonce = proto::random();
             proto::write_msg(&mut tx, &self.hello(nonce)).await?;
@@ -1134,7 +1138,7 @@ impl Node {
             pause.there.send_replace(false);
             proto::write_msg(tx, &Reply::Accept { have }).await?;
 
-            let moved = Arc::new(AtomicU64::new(0));
+            let moved = Arc::new(transfer::Moved::default());
             let _ticker = self.watch(id, conn, moved.clone(), total);
             let mut paths = vec![];
             if has_files {
@@ -1256,18 +1260,23 @@ impl Node {
     }
 
     /// Emits progress ten times a second until dropped.
-    fn watch(&self, id: &str, conn: &Connection, moved: Arc<AtomicU64>, total: u64) -> AbortOnDrop {
+    fn watch(
+        &self,
+        id: &str,
+        conn: &Connection,
+        moved: Arc<transfer::Moved>,
+        total: u64,
+    ) -> AbortOnDrop {
         let (node, id, conn) = (self.clone(), id.to_string(), conn.clone());
         AbortOnDrop(tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(100));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             tick.tick().await;
-            // The first reading includes resumed bytes, which aren't speed.
-            let mut last = (Instant::now(), moved.load(Relaxed));
+            let mut last = (Instant::now(), moved.fresh());
             let mut speed = 0.0;
             loop {
                 tick.tick().await;
-                let now = (Instant::now(), moved.load(Relaxed));
+                let now = (Instant::now(), moved.fresh());
                 let current = (now.1 - last.1) as f64 / (now.0 - last.0).as_secs_f64();
                 speed = if speed == 0.0 {
                     current
@@ -1277,7 +1286,7 @@ impl Node {
                 last = now;
                 node.emit(Event::Progress {
                     id: id.clone(),
-                    moved: now.1,
+                    moved: moved.all(),
                     total,
                     bytes_per_sec: speed as u64,
                     path: path_info(&conn),
@@ -1386,34 +1395,86 @@ impl Drop for AbortOnDrop {
 }
 
 /// Runs one side of a transfer, stopping when the user cancels or the
-/// connection ends, and tells the other side why it closed.
+/// connection ends, and tells the other side why it closed. From `ready` on, a
+/// new stream from the other side is its goodbye.
 async fn guarded<T>(
     conn: &Connection,
     cancel: &CancellationToken,
+    ready: &CancellationToken,
     work: impl Future<Output = Result<T>>,
 ) -> Result<T> {
+    let mut told = std::pin::pin!(async {
+        ready.cancelled().await;
+        hear_goodbye(conn).await
+    });
     let result = tokio::select! {
         biased;
         r = work => r,
         _ = cancel.cancelled() => Err(HopError::Cancelled),
+        e = &mut told => return close(conn, Err(e)),
         e = conn.closed() => Err(HopError::ConnectionLost(e.to_string())),
     };
     let result = match result {
         Err(HopError::ConnectionLost(detail)) => {
-            // Streams can end just before the close message that explains why.
-            timeout(Duration::from_secs(1), conn.closed()).await.ok();
-            Err(why_closed(conn).unwrap_or(HopError::ConnectionLost(detail)))
+            // Streams can end just before the message that explains why.
+            let told = timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    e = told => Some(e),
+                    _ = conn.closed() => why_closed(conn),
+                }
+            });
+            let why = told.await.ok().flatten();
+            Err(why.unwrap_or(HopError::ConnectionLost(detail)))
+        }
+        Err(e @ (HopError::Cancelled | HopError::Declined)) => {
+            say_goodbye(conn, close_code(&e)).await;
+            Err(e)
         }
         other => other,
     };
+    close(conn, result)
+}
+
+/// The message that closes a connection is sent once. If it gets lost, the
+/// other side would wait for a reconnect that never comes. Resetting a stream
+/// says the same, is repeated until it arrives, and never waits behind files.
+async fn say_goodbye(conn: &Connection, code: u32) {
+    let goodbye = async {
+        let (mut tx, _rx) = conn.open_bi().await.ok()?;
+        tx.reset(code.into()).ok()?;
+        // The other side closes as soon as it knows.
+        conn.closed().await;
+        Some(())
+    };
+    timeout(Duration::from_secs(3), goodbye).await.ok();
+}
+
+async fn hear_goodbye(conn: &Connection) -> HopError {
+    if let Ok((_tx, mut rx)) = conn.accept_bi().await
+        && let Ok(Some(code)) = rx.received_reset().await
+        && let Some(e) = u32::try_from(code.into_inner()).ok().and_then(from_code)
+    {
+        return e;
+    }
+    // Nothing understandable: leave it to the connection itself.
+    std::future::pending().await
+}
+
+fn close<T>(conn: &Connection, result: Result<T>) -> Result<T> {
     let (code, reason): (u32, &[u8]) = match &result {
         Ok(_) => (close::DONE, b"done"),
-        Err(HopError::Cancelled) => (close::CANCELLED, b"cancelled"),
-        Err(HopError::Declined) => (close::DECLINED, b"declined"),
-        Err(_) => (close::FAILED, b"failed"),
+        Err(e) => (close_code(e), b"stopped"),
     };
     conn.close(code.into(), reason);
     result
+}
+
+fn close_code(e: &HopError) -> u32 {
+    match e {
+        HopError::Cancelled => close::CANCELLED,
+        HopError::Declined => close::DECLINED,
+        _ => close::FAILED,
+    }
 }
 
 fn why_closed(conn: &Connection) -> Option<HopError> {
@@ -1421,7 +1482,11 @@ fn why_closed(conn: &Connection) -> Option<HopError> {
     let Some(ApplicationClosed(reason)) = conn.close_reason() else {
         return None;
     };
-    match u32::try_from(reason.error_code.into_inner()).ok()? {
+    from_code(u32::try_from(reason.error_code.into_inner()).ok()?)
+}
+
+fn from_code(code: u32) -> Option<HopError> {
+    match code {
         close::CANCELLED => Some(HopError::Cancelled),
         close::DECLINED => Some(HopError::Declined),
         close::BUSY => Some(HopError::Busy),

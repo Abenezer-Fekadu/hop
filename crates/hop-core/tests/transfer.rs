@@ -14,6 +14,14 @@ struct Dev {
 
 impl Dev {
     async fn new(name: &str) -> Self {
+        // Shown when a test fails, or with --nocapture.
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                std::env::var("HOP_LOG").unwrap_or_else(|_| "hop_core=debug,iroh=info".into()),
+            )
+            .with_test_writer()
+            .try_init()
+            .ok();
         let dir = tempfile::tempdir().unwrap();
         let downloads = dir.path().join("downloads");
         fs::create_dir(&downloads).unwrap();
@@ -212,26 +220,63 @@ async fn resumes_after_interruption() {
     let sent = a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
     let id = b.offer().await;
     b.node.respond(&id, Decision::Accept);
-    b.until(|e| matches!(e, Event::Progress { moved, .. } if moved > 5_000_000).then_some(()))
+    b.until(|e| matches!(e, Event::Progress { moved, .. } if moved > 60_000_000).then_some(()))
         .await;
     a.node.cancel(&sent);
     assert_eq!(b.failed().await, "HOP-USER-2");
     assert_eq!(a.failed().await, "HOP-USER-2");
     assert!(!b.downloads().join("big.bin").exists());
+    let staging = fs::read_dir(b.downloads().join(".hop-partial"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let kept = fs::metadata(staging.path().join("0")).unwrap().len();
+    assert!(kept > 30_000_000, "only {kept} bytes were kept");
 
     a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
     let id = b.offer().await; // Cancelling means it has to ask again.
     b.node.respond(&id, Decision::Accept);
     let first = b
         .until(|e| match e {
-            Event::Progress { moved, .. } => Some(moved),
+            // It stays at zero while the sender checks what is already there.
+            Event::Progress { moved, .. } => (moved > 0).then_some(moved),
             Event::Finished { .. } => Some(u64::MAX),
             _ => None,
         })
         .await;
-    assert!(first >= 4_000_000, "started again from {first}");
+    assert!(
+        first >= kept,
+        "started again: {first}, though {kept} were there"
+    );
     a.finished().await;
     assert!(fs::read(b.downloads().join("big.bin")).unwrap() == data);
+}
+
+/// Whoever cancels, the other side has to learn of it at once, not wait for a
+/// reconnect. Also meant to be run with packet loss.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_reaches_the_other_side() {
+    let src = tempfile::tempdir().unwrap();
+    let big = src.path().join("big.bin");
+    fs::write(&big, noise(300_000_000)).unwrap();
+    for by_sender in [true, false] {
+        let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+        let sent = a.node.send(&b.node.ticket(), vec![file(&big)]).unwrap();
+        let id = b.offer().await;
+        b.node.respond(&id, Decision::Accept);
+        b.until(|e| matches!(e, Event::Progress { moved, .. } if moved > 0).then_some(()))
+            .await;
+        let other = if by_sender {
+            a.node.cancel(&sent);
+            &mut b
+        } else {
+            b.node.cancel(&id);
+            &mut a
+        };
+        let told = tokio::time::timeout(Duration::from_secs(8), other.failed()).await;
+        assert_eq!(told.expect("it never heard"), "HOP-USER-2");
+    }
 }
 
 /// Leftovers that no longer match the source must be sent again, not trusted.

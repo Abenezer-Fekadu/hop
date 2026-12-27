@@ -74,6 +74,9 @@ jobs:
       - if: matrix.name == 'android'
         uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
+      # Maven Central often turns away GitHub's machines; this is Google's copy of it.
+      - if: matrix.name == 'android'
+        run: mkdir -p ~/.gradle/init.d && cp .github/maven-mirror.gradle ~/.gradle/init.d/
       - if: matrix.name == 'android'
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi

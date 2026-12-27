@@ -1,0 +1,9 @@
+def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+def swap = { repos -> repos.all { r -> if (r instanceof MavenArtifactRepository && r.url.toString().contains("repo.maven.apache.org")) r.setUrl(mirror) } }
+beforeSettings { s ->
+  s.pluginManagement.repositories { maven { url = uri(mirror) }; google(); gradlePluginPortal() }
+}
+allprojects { p ->
+  swap(p.buildscript.repositories); swap(p.repositories)
+  p.buildscript.repositories { maven { url = uri(mirror) } }
+}

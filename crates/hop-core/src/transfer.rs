@@ -182,7 +182,7 @@ pub async fn send_files(
     conn: &Connection,
     manifest: Arc<Manifest>,
     have: Vec<Have>,
-    moved: Arc<AtomicU64>,
+    moved: Arc<Moved>,
     pause: &Pause,
 ) -> Result<()> {
     let have: HashMap<u32, Have> = have.into_iter().map(|h| (h.index, h)).collect();
@@ -218,7 +218,7 @@ async fn send_file(
     name: PathBuf,
     size: u64,
     have: Option<Have>,
-    moved: Arc<AtomicU64>,
+    moved: Arc<Moved>,
     pause: &Pause,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<Bytes>(QUEUE);
@@ -246,7 +246,7 @@ fn read_file(
     size: u64,
     have: Option<Have>,
     tx: &mpsc::Sender<Bytes>,
-    moved: &AtomicU64,
+    moved: &Moved,
 ) -> Result<()> {
     let err = |e: std::io::Error| HopError::file(path, e);
     let mut file = source.open().map_err(err)?;
@@ -272,7 +272,7 @@ fn read_file(
     if tx.blocking_send(header.into()).is_err() {
         return Ok(());
     }
-    moved.fetch_add(start, Relaxed);
+    moved.resume(start);
     let mut left = size - start;
     while left > 0 {
         let mut buf = vec![0; left.min(CHUNK as u64) as usize];
@@ -284,11 +284,35 @@ fn read_file(
         if tx.blocking_send(buf.into()).is_err() {
             return Ok(()); // The network side has already failed and reports why.
         }
-        moved.fetch_add(n, Relaxed);
+        moved.add(n);
     }
     tx.blocking_send(Bytes::copy_from_slice(hasher.finalize().as_bytes()))
         .ok();
     Ok(())
+}
+
+/// How much of a transfer is there, and how much of that came over just now.
+#[derive(Default)]
+pub struct Moved {
+    kept: AtomicU64,
+    fresh: AtomicU64,
+}
+
+impl Moved {
+    /// Counts what an earlier attempt already brought over.
+    fn resume(&self, n: u64) {
+        self.kept.fetch_add(n, Relaxed);
+    }
+    fn add(&self, n: u64) {
+        self.fresh.fetch_add(n, Relaxed);
+    }
+    /// What crossed the network this time, which is what speed is about.
+    pub fn fresh(&self) -> u64 {
+        self.fresh.load(Relaxed)
+    }
+    pub fn all(&self) -> u64 {
+        self.kept.load(Relaxed) + self.fresh()
+    }
 }
 
 fn staged(dir: &Path, index: u32) -> PathBuf {
@@ -322,7 +346,7 @@ pub async fn receive_files(
     conn: &Connection,
     items: &[Item],
     dir: &Path,
-    moved: Arc<AtomicU64>,
+    moved: Arc<Moved>,
 ) -> Result<()> {
     let sizes: HashMap<u32, u64> = items
         .iter()
@@ -353,7 +377,7 @@ async fn receive_file(
     r: &mut RecvStream,
     waiting: &std::sync::Mutex<HashMap<u32, u64>>,
     dir: &Path,
-    moved: Arc<AtomicU64>,
+    moved: Arc<Moved>,
 ) -> Result<()> {
     let lost = |e: iroh::endpoint::ReadExactError| HopError::ConnectionLost(e.to_string());
     let mut header = [0; HEADER];
@@ -368,7 +392,7 @@ async fn receive_file(
         .filter(|size| start <= *size)
         .ok_or_else(|| HopError::Protocol(format!("unexpected file {index} at {start}")))?;
 
-    moved.fetch_add(start, Relaxed);
+    moved.resume(start);
     let path = staged(dir, index);
     let (tx, rx) = mpsc::channel::<Bytes>(QUEUE * 4);
     let writer = tokio::task::spawn_blocking(move || write_file(&path, start, rx));
@@ -380,7 +404,7 @@ async fn receive_file(
             .map_err(|e| HopError::ConnectionLost(e.to_string()))?
             .ok_or_else(|| HopError::ConnectionLost("file ended early".into()))?;
         left -= chunk.len() as u64;
-        moved.fetch_add(chunk.len() as u64, Relaxed);
+        moved.add(chunk.len() as u64);
         if tx.send(chunk).await.is_err() {
             break; // The writer failed; its error is picked up below.
         }
