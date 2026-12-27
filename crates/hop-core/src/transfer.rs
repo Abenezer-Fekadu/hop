@@ -347,6 +347,7 @@ pub async fn receive_files(
     items: &[Item],
     dir: &Path,
     moved: Arc<Moved>,
+    pause: &Pause,
 ) -> Result<()> {
     let sizes: HashMap<u32, u64> = items
         .iter()
@@ -367,7 +368,7 @@ pub async fn receive_files(
                     .accept_uni()
                     .await
                     .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
-                receive_file(&mut r, &waiting, dir, moved).await
+                receive_file(&mut r, &waiting, dir, moved, pause).await
             }
         })
         .await
@@ -378,6 +379,7 @@ async fn receive_file(
     waiting: &std::sync::Mutex<HashMap<u32, u64>>,
     dir: &Path,
     moved: Arc<Moved>,
+    pause: &Pause,
 ) -> Result<()> {
     let lost = |e: iroh::endpoint::ReadExactError| HopError::ConnectionLost(e.to_string());
     let mut header = [0; HEADER];
@@ -398,6 +400,8 @@ async fn receive_file(
     let writer = tokio::task::spawn_blocking(move || write_file(&path, start, rx));
     let mut left = size - start;
     while left > 0 {
+        // Stop taking data in at once, not only when the sender hears of it.
+        pause.wait_here().await;
         let chunk = r
             .read_chunk(left.min(CHUNK as u64) as usize)
             .await

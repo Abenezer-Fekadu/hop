@@ -409,8 +409,9 @@ async fn both_sides_can_pause() {
                 .then_some(())
             })
             .await;
-        // What was already on its way still lands.
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        // When the sender pauses, what is already on its way still lands.
+        let settle = if sender_pauses { 700 } else { 150 };
+        tokio::time::sleep(Duration::from_millis(settle)).await;
         let moved = |e| match e {
             Event::Progress { moved, .. } => Some(moved),
             Event::Finished { .. } => panic!("finished while paused"),

@@ -201,6 +201,13 @@ pub(crate) struct Pause {
 }
 
 impl Pause {
+    /// Returns once this side doesn't want to wait. A receiver that held back
+    /// for the other side too could fill the connection with unread data, and
+    /// the word to continue wouldn't fit through.
+    pub(crate) async fn wait_here(&self) {
+        self.here.subscribe().wait_for(|on| !on).await.ok();
+    }
+
     /// Returns once neither side wants to wait.
     pub(crate) async fn wait(&self) {
         while *self.here.borrow() || *self.there.borrow() {
@@ -1145,7 +1152,7 @@ impl Node {
             if has_files {
                 let ended = CancellationToken::new();
                 let files = async {
-                    let result = transfer::receive_files(conn, &items, &dir, moved).await;
+                    let result = transfer::receive_files(conn, &items, &dir, moved, pause).await;
                     ended.cancel();
                     result
                 };
