@@ -1,6 +1,13 @@
 //! The app shell: starts the engine, forwards its events and exposes it to the UI.
 
-use std::path::PathBuf;
+mod activity;
+#[cfg(target_os = "android")]
+mod phone;
+#[cfg(any(mobile, test))]
+mod release;
+mod update;
+
+use std::{path::PathBuf, sync::Mutex, time::Duration};
 
 use hop_core::{
     Config, Decision, Device, HopError, Network, Node, Outgoing, Settings, TrustedDevice, doctor,
@@ -34,6 +41,10 @@ type Reply<T> = Result<T, Failure>;
 /// The engine, or why it isn't running.
 struct Engine(RwLock<Result<Node, HopError>>);
 
+/// What is moving right now.
+#[derive(Default)]
+struct Shared(Mutex<activity::Activity>);
+
 impl Engine {
     async fn node(&self) -> Reply<Node> {
         self.0.read().await.clone().map_err(Failure::from)
@@ -46,16 +57,18 @@ struct Snapshot {
     nearby: Vec<Device>,
     trusted: Vec<TrustedDevice>,
     platform: &'static str,
+    version: String,
 }
 
 #[tauri::command]
-async fn snapshot(engine: State<'_, Engine>) -> Reply<Snapshot> {
+async fn snapshot(app: AppHandle, engine: State<'_, Engine>) -> Reply<Snapshot> {
     let node = engine.node().await?;
     Ok(Snapshot {
         settings: node.settings(),
         nearby: node.nearby(),
         trusted: node.trusted(),
         platform: std::env::consts::OS,
+        version: app.package_info().version.to_string(),
     })
 }
 
@@ -120,66 +133,185 @@ async fn checks(engine: State<'_, Engine>) -> Reply<Checkup> {
 
 #[tauri::command]
 async fn reveal(app: AppHandle, path: PathBuf) -> Reply<()> {
-    use tauri_plugin_opener::OpenerExt;
-    app.opener().reveal_item_in_dir(&path).map_err(|e| {
-        HopError::File {
-            path,
-            reason: e.to_string(),
-        }
-        .into()
+    #[cfg(target_os = "android")]
+    let result = {
+        let phone = phone_of(&app);
+        phone.show(&path).await
+    };
+    #[cfg(not(target_os = "android"))]
+    let result = {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().reveal_item_in_dir(&path)
+    };
+    result.map_err(|e| {
+        let reason = e.to_string();
+        HopError::File { path, reason }.into()
     })
+}
+
+/// Opens the phone's own file or folder picker.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick(app: AppHandle, folder: bool) -> Reply<Vec<Outgoing>> {
+    let phone = phone_of(&app);
+    Ok(phone.items("pick", folder).await?)
+}
+
+/// What another app shared with Hop since the last call.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn take_shared(app: AppHandle) -> Reply<Vec<Outgoing>> {
+    let phone = phone_of(&app);
+    Ok(phone.items("takeShared", false).await?)
+}
+
+/// Passes events to the UI and keeps the phone's notification current.
+async fn follow(app: AppHandle, node: Node) {
+    let mut events = node.events();
+    let mut shown = activity::Status::default();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => Some(event),
+                Err(RecvError::Lagged(n)) => {
+                    tracing::warn!("the UI missed {n} events");
+                    continue;
+                }
+                Err(RecvError::Closed) => break,
+            },
+            _ = tick.tick() => None,
+        };
+        let status = {
+            let shared = app.state::<Shared>();
+            let mut activity = shared.0.lock().unwrap();
+            let now = event.as_ref().is_none_or(|e| activity.follow(e));
+            now.then(|| activity.status(node.settings().background))
+        };
+        if let Some(status) = status.filter(|s| *s != shown) {
+            #[cfg(target_os = "android")]
+            phone_of(&app).service(&status).await;
+            shown = status;
+        }
+        if let Some(event) = event {
+            #[cfg(target_os = "android")]
+            notify(&phone_of(&app), &event).await;
+            app.emit("hop", event).ok();
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+async fn notify(phone: &phone::Phone, event: &hop_core::Event) {
+    use hop_core::Event;
+    match event {
+        Event::Verify {
+            peer,
+            code,
+            sending: false,
+            ..
+        } => {
+            let title = format!("{} is connecting", peer.name);
+            phone
+                .attention(&title, &format!("Their screen should show {code}"))
+                .await;
+        }
+        Event::Offer { peer, .. } => {
+            let title = format!("{} wants to send you something", peer.name);
+            phone.attention(&title, "Tap to accept or decline").await;
+        }
+        Event::Finished { paths, .. } => {
+            phone.index(paths).await;
+            phone
+                .attention("Transfer finished", "Tap to open Hop")
+                .await;
+        }
+        Event::Failed { message, .. } => phone.attention("Transfer stopped", message).await,
+        _ => {}
+    }
 }
 
 async fn start(app: &AppHandle) -> Result<Node, HopError> {
     let dirs = app.path();
     let failed = |e: tauri::Error| HopError::Start(e.to_string());
     let data_dir = dirs.app_local_data_dir().map_err(failed)?;
-    let download_dir = dirs
-        .download_dir()
-        .or_else(|_| dirs.app_data_dir().map(|d| d.join("Received")))
-        .map_err(failed)?;
-    let host = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
-        .map(|h| h.trim().to_string())
-        .ok()
-        .filter(|h| !h.is_empty());
+    #[cfg(target_os = "android")]
+    let (device_name, download_dir, opener) = {
+        let phone = phone_of(app);
+        let device = phone.device().await?;
+        (device.name, device.downloads, Some(phone.opener()))
+    };
+    #[cfg(not(target_os = "android"))]
+    let (device_name, download_dir, opener) = {
+        let host = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+            .map(|h| h.trim().to_string())
+            .ok()
+            .filter(|h| !h.is_empty());
+        let downloads = dirs
+            .download_dir()
+            .or_else(|_| dirs.app_data_dir().map(|d| d.join("Received")))
+            .map_err(failed)?;
+        let name = host.unwrap_or_else(|| format!("My {} device", std::env::consts::OS));
+        (name, downloads, None)
+    };
     let node = Node::start(Config {
         data_dir,
         defaults: Settings {
-            device_name: host.unwrap_or_else(|| format!("My {} device", std::env::consts::OS)),
+            device_name,
             download_dir,
             ..Default::default()
         },
         network: Network::Normal,
+        opener,
     })
     .await?;
-    let (mut events, app) = (node.events(), app.clone());
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => drop(app.emit("hop", event)),
-                Err(RecvError::Lagged(n)) => tracing::warn!("the UI missed {n} events"),
-                Err(RecvError::Closed) => break,
-            }
-        }
-    });
+    tokio::spawn(follow(app.clone(), node.clone()));
     Ok(node)
+}
+
+#[cfg(target_os = "android")]
+fn phone_of(app: &AppHandle) -> phone::Phone {
+    app.state::<phone::Phone>().inner().clone()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    #[cfg(target_os = "android")]
+    let builder = builder
+        .plugin(phone::init())
+        .plugin(tauri_plugin_barcode_scanner::init());
+    builder
+        .manage(Shared::default())
+        .manage(update::Updates::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir()
                 && let Ok(guard) = logs::init(&dir, cfg!(debug_assertions))
             {
                 app.manage(guard);
             }
+            // The engine starts beside the window, not before it: Android calls
+            // answer on the main thread, so waiting here would lock up.
             let handle = app.handle().clone();
-            let node = tauri::async_runtime::block_on(async move { start(&handle).await });
-            app.manage(Engine(RwLock::new(node)));
+            app.manage(Engine(RwLock::new(Err(HopError::Start("starting".into())))));
+            let (locked, wait) = std::sync::mpsc::channel();
+            tauri::async_runtime::spawn(async move {
+                let engine = handle.state::<Engine>();
+                let mut slot = engine.0.write().await;
+                locked.send(()).ok();
+                *slot = start(&handle).await;
+                drop(slot);
+                #[cfg(target_os = "android")]
+                phone_of(&handle).watch(handle.clone()).await;
+            });
+            // From here on, commands wait for the engine instead of failing.
+            wait.recv().ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -191,7 +323,14 @@ pub fn run() {
             save_settings,
             forget,
             checks,
-            reveal
+            reveal,
+            update::check_update,
+            update::download_update,
+            update::install_update,
+            #[cfg(target_os = "android")]
+            pick,
+            #[cfg(target_os = "android")]
+            take_shared,
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

@@ -1,10 +1,18 @@
-import type { Check, Decision, HopEvent, Outgoing, Settings, Snapshot } from "./types";
+import type { Available, Check, Decision, HopEvent, Outgoing, Settings, Snapshot } from "./types";
 
 export interface Api {
   listen(on: (e: HopEvent) => void): Promise<void>;
   onDrop(over: (active: boolean) => void, drop: (paths: string[]) => void): Promise<void>;
   snapshot(): Promise<Snapshot>;
-  pick(folder: boolean): Promise<string[]>;
+  /** Files, or one folder, chosen by the user. */
+  pick(folder: boolean): Promise<Outgoing[]>;
+  /** Items shared from other apps, now and later. */
+  onShared(add: (items: Outgoing[]) => void): Promise<void>;
+  /** Reads a QR code with the camera. Null where there is no scanner. */
+  scan: ((stop: Promise<void>) => Promise<string | null>) | null;
+  checkUpdate(): Promise<Available | null>;
+  downloadUpdate(progress: (moved: number, total: number) => void): Promise<void>;
+  installUpdate(): Promise<void>;
   send(to: string, items: Outgoing[]): Promise<string>;
   respond(id: string, decision: Decision): Promise<void>;
   cancel(id: string): Promise<void>;
@@ -15,25 +23,61 @@ export interface Api {
   reveal(path: string): Promise<void>;
 }
 
+const android = /Android/.test(navigator.userAgent);
+
+/** Shows the camera behind the page, which hides itself except for a frame. */
+async function scan(stop: Promise<void>): Promise<string | null> {
+  const camera = await import("@tauri-apps/plugin-barcode-scanner");
+  let state = await camera.checkPermissions();
+  if (state !== "granted") state = await camera.requestPermissions();
+  if (state !== "granted") {
+    throw { code: "HOP-CAM-1", message: "Hop can't use the camera", hint: "Allow it in the phone's settings, or paste the code." };
+  }
+  document.documentElement.classList.add("scanning");
+  try {
+    const found = camera.scan({ windowed: true, formats: [camera.Format.QRCode] }).then((r) => r.content);
+    return await Promise.race([found, stop.then(() => camera.cancel()).then(() => null)]);
+  } finally {
+    document.documentElement.classList.remove("scanning");
+  }
+}
+
 async function native(): Promise<Api> {
-  const [{ invoke }, { listen }, { getCurrentWebview }, dialog] = await Promise.all([
+  const [{ invoke }, { listen }] = await Promise.all([
     import("@tauri-apps/api/core"),
     import("@tauri-apps/api/event"),
-    import("@tauri-apps/api/webview"),
-    import("@tauri-apps/plugin-dialog"),
   ]);
   return {
     listen: async (on) => void (await listen<HopEvent>("hop", (e) => on(e.payload))),
-    onDrop: async (over, drop) =>
-      void (await getCurrentWebview().onDragDropEvent(({ payload }) => {
+    onDrop: async (over, drop) => {
+      if (android) return;
+      const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+      await getCurrentWebview().onDragDropEvent(({ payload }) => {
         over(payload.type === "enter" || payload.type === "over");
         if (payload.type === "drop") drop(payload.paths);
-      })),
+      });
+    },
     snapshot: () => invoke("snapshot"),
     pick: async (folder) => {
-      const got = await dialog.open({ multiple: true, directory: folder });
-      return got === null ? [] : Array.isArray(got) ? got : [got];
+      if (android) return invoke("pick", { folder });
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const got = await open({ multiple: true, directory: folder });
+      const paths = got === null ? [] : Array.isArray(got) ? got : [got];
+      return paths.map((path) => ({ kind: "path", path }));
     },
+    onShared: async (add) => {
+      if (!android) return;
+      const take = async () => add(await invoke<Outgoing[]>("take_shared"));
+      await listen("shared", take);
+      await take();
+    },
+    scan: android ? scan : null,
+    checkUpdate: () => invoke("check_update"),
+    downloadUpdate: async (progress) => {
+      const stop = await listen<[number, number]>("update", (e) => progress(...e.payload));
+      await invoke("download_update").finally(stop);
+    },
+    installUpdate: () => invoke("install_update"),
     send: (to, items) => invoke("send", { to, items }),
     respond: (id, decision) => invoke("respond", { id, decision }),
     cancel: (id) => invoke("cancel", { id }),

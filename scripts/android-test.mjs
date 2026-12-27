@@ -1,0 +1,200 @@
+// Drives the real app on a running emulator, with `hop` on this computer as the
+// other device. Needs adb, playwright-core, and two debug builds:
+//   node scripts/android-test.mjs <old.apk> <new.apk> <new version> <screenshot folder>
+// The builds must have HOP_UPDATE_URL=http://10.0.2.2:8787/latest.json, and
+// <new.apk>.sig must hold a signature by the key in app/src-tauri/updater.pub.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { _android } from "playwright-core";
+
+const [oldApk, newApk, newVersion, shots] = process.argv.slice(2);
+const pkg = "io.github.abenezerfekadu.hop";
+const hop = resolve(import.meta.dirname, "../target/release/hop");
+const work = mkdtempSync(join(tmpdir(), "hop-android-"));
+mkdirSync(shots, { recursive: true });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const adb = (...a) => execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+const sh = (cmd) => adb("shell", cmd);
+const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const ok = (text) => console.log(`ok  ${text}`);
+const shot = (name) =>
+  writeFileSync(join(shots, `${name}.png`), execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26 }));
+function check(value, what) {
+  if (!value) throw new Error(what);
+}
+async function until(what, seconds, test) {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    try {
+      const got = await test();
+      if (got) return got;
+    } catch {}
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await sleep(500);
+  }
+}
+
+const running = [];
+function start(name, ...args) {
+  const p = spawn(hop, ["--data-dir", join(work, name), "--name", "Test laptop", ...args]);
+  p.out = "";
+  for (const s of [p.stdout, p.stderr]) s.on("data", (d) => (p.out += d));
+  p.done = new Promise((r) => p.on("exit", (code) => r(code)));
+  running.push(p);
+  return p;
+}
+
+let device;
+async function page() {
+  device = (await _android.devices())[0];
+  const view = await device.webView({ pkg }, { timeout: 60_000 });
+  const p = await view.page();
+  p.setDefaultTimeout(60_000);
+  await p.getByRole("heading", { name: "What to send" }).waitFor();
+  return p;
+}
+const front = () => sh(`am start -n ${pkg}/.MainActivity`);
+const home = () => sh("input keyevent HOME");
+const invoke = (p, command, args = {}) =>
+  p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
+
+async function main() {
+  adb("install", "-r", oldApk);
+  sh(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+
+  // Another app shares a file with Hop, which isn't running yet.
+  const video = join(work, "holiday video.bin");
+  writeFileSync(video, randomBytes(60_000_000));
+  adb("push", video, "/sdcard/Download/holiday video.bin");
+  sh("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/Download/holiday%20video.bin'");
+  const id = await until("the file to be indexed", 30, () =>
+    sh("content query --uri content://media/external/file --projection _id:_display_name")
+      .split("\n").find((l) => l.includes("holiday video.bin"))?.match(/_id=(\d+)/)[1]);
+  sh(`am start -a android.intent.action.SEND -t application/octet-stream --grant-read-uri-permission ` +
+    `--eu android.intent.extra.STREAM content://media/external/file/${id} -n ${pkg}/.MainActivity`);
+  let p = await page();
+  await p.getByText("holiday video.bin").waitFor();
+  shot("1-shared");
+  ok("a file shared from another app is ready to send");
+
+  const receiver = start("laptop", "receive", "--yes", "--into", join(work, "in"));
+  const laptop = await until("the laptop's code", 30, () => receiver.out.match(/hop1\S+/)?.[0]);
+  await p.getByRole("button", { name: "Use a Hop code" }).click();
+  await p.getByLabel("Or paste it").fill(laptop);
+  await sleep(500);
+  shot("2-code");
+  await p.getByRole("button", { name: "Send", exact: true }).click();
+  await p.getByRole("heading", { name: "Sent to Test laptop" }).waitFor({ timeout: 120_000 });
+  check(sha(video) === sha(join(work, "in", "holiday video.bin")), "the sent file differs");
+  shot("3-sent");
+  ok(`phone to laptop, 60 MB, file intact: ${receiver.out.match(/Done.*/)[0]}`);
+
+  // The phone receives while the app is off screen.
+  const big = join(work, "big.bin");
+  writeFileSync(big, randomBytes(400_000_000));
+  const phone = () => invoke(p, "code").then((c) => c.text);
+  let sender = start("laptop2", "send", big, "--to", await phone());
+  await p.getByRole("button", { name: "Accept" }).waitFor();
+  shot("4-offer");
+  await p.getByRole("button", { name: "Accept" }).click();
+  await p.getByRole("heading", { name: /Receiving from|Received from/ }).waitFor();
+  shot("5-receiving");
+  home();
+  const service = sh(`dumpsys activity services ${pkg}`).includes("isForeground=true");
+  check((await sender.done) === 0, `sending to the phone failed: ${sender.out}`);
+  check(sh('sha256sum "/sdcard/Download/Hop/big.bin"').startsWith(sha(big)), "the received file differs");
+  check(service, "no foreground service during the transfer");
+  ok(`laptop to phone, 400 MB, with Hop off screen: ${sender.out.match(/Done.*/)[0]}`);
+  await until("the service to stop", 10, () => !sh(`dumpsys activity services ${pkg}`).includes("isForeground=true"));
+  ok("the background service stops when the transfer is done");
+
+  // Kept reachable in the background, a request arrives as a notification.
+  front();
+  const settings = (await invoke(p, "snapshot")).settings;
+  await invoke(p, "save_settings", { settings: { ...settings, background: true } });
+  await sleep(3000);
+  const code = await phone();
+  home();
+  await sleep(75_000);
+  sender = start("laptop3", "send", "--text", "are you there?", "--to", code);
+  await until("a notification", 40, () => sh("dumpsys notification --noredact").includes("wants to send you something"));
+  front();
+  await p.getByRole("button", { name: "Accept" }).click();
+  await p.getByText("are you there?").waitFor();
+  check((await sender.done) === 0, "text to the background app failed");
+  ok("a request after 75 s in the background arrives as a notification");
+
+  // The network goes away and comes back.
+  sh("svc wifi disable; svc data disable");
+  await sleep(4000);
+  sh("svc wifi enable; svc data enable");
+  await sleep(12_000);
+  sender = start("laptop4", "send", "--text", "back again", "--to", await phone());
+  await p.getByRole("button", { name: "Accept" }).click();
+  await p.getByText("back again").waitFor();
+  check((await sender.done) === 0, "text after losing the network failed");
+  ok("works again after losing the network");
+
+  const checks = (await invoke(p, "checks")).checks;
+  for (const c of checks) console.log(`      ${c.status}: ${c.name}, ${c.summary}`);
+  check(!checks.some((c) => c.status === "fail"), "a self-check fails");
+  await p.getByRole("button", { name: "Settings" }).click();
+  await sleep(500);
+  shot("6-settings");
+  await p.getByRole("button", { name: "Close" }).click();
+
+  // An update appears, downloads, and replaces the app.
+  const before = (await invoke(p, "snapshot")).settings.device_name + (await phone()).slice(0, 80);
+  const manifest = JSON.stringify({
+    version: newVersion,
+    platforms: { android: { url: "http://10.0.2.2:8787/new.apk", signature: readFileSync(`${newApk}.sig`, "utf8") } },
+  });
+  const server = createServer((q, r) => r.end(q.url === "/latest.json" ? manifest : readFileSync(newApk))).listen(8787);
+  sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
+  sh(`am force-stop ${pkg}`);
+  front();
+  p = await page();
+  await p.getByRole("button", { name: "Install", exact: true }).waitFor({ timeout: 120_000 });
+  shot("7-update");
+  await p.getByRole("button", { name: "Install", exact: true }).click();
+  await until("the new version", 90, () => {
+    if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
+    // The first time, Android asks. Press its button like a person would.
+    sh("uiautomator dump /sdcard/ui.xml");
+    const xml = sh("cat /sdcard/ui.xml");
+    const at = xml.match(/text="(?:Update|UPDATE|Install|INSTALL)"[^>]*package="[^"]*packageinstaller"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+    if (at) {
+      const [x1, y1, x2, y2] = at.slice(1).map(Number);
+      sh(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
+    }
+    return false;
+  });
+  server.close();
+  await sleep(3000);
+  front();
+  p = await page();
+  const after = await invoke(p, "snapshot");
+  check(after.version === newVersion, `still version ${after.version}`);
+  check(after.settings.device_name + (await phone()).slice(0, 80) === before, "the update lost this phone's identity");
+  shot("8-updated");
+  ok(`updated itself to ${newVersion} and kept its identity`);
+}
+
+let failed = false;
+try {
+  await main();
+} catch (e) {
+  failed = true;
+  console.log(`FAIL: ${e.message}`);
+  shot("failure");
+  for (const r of running) console.log("--- hop\n" + r.out.slice(-1500));
+  console.log(sh(`logcat -d -t 400 | grep -iE "hop|RustStdout|AndroidRuntime|chromium" | tail -120`));
+  try { console.log(sh(`run-as ${pkg} sh -c 'tail -n 60 $(find . -name "hop*.log")'`)); } catch {}
+}
+for (const r of running) r.kill();
+process.exit(failed ? 1 : 0);

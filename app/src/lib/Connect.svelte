@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
+  import { scanCode } from "./Scanner.svelte";
   import Sheet from "./Sheet.svelte";
   import { asFailure, hop } from "./state.svelte";
 
@@ -15,6 +16,16 @@
     await hop.send(theirs, null);
     onclose();
   }
+  async function scan() {
+    // The dialog would cover the camera, so it closes first.
+    onclose();
+    try {
+      const code = await scanCode();
+      if (code) await hop.send(code, null);
+    } catch (e) {
+      hop.show(e);
+    }
+  }
   async function copy() {
     await navigator.clipboard.writeText(mine!.text);
     copied = true;
@@ -28,10 +39,16 @@
       <img class="qr" alt="Your Hop code as a QR code" src="data:image/svg+xml,{encodeURIComponent(mine.svg)}" />
       <button onclick={copy}>{copied ? "Copied" : "Copy my code"}</button>
     {:else}<p class="soft">{failed || "Making your code"}</p>{/if}
-    <form class="stack" onsubmit={send}>
-      <label for="theirs"><h2>To send, paste their code</h2></label>
+    {#if api.scan}
+      <div class="stack to">
+        <h2>To send, scan their code</h2>
+        <button class="go" onclick={scan} disabled={!hop.tray.length}>Scan with the camera</button>
+      </div>
+    {/if}
+    <form class="stack to" onsubmit={send}>
+      <label for="theirs"><h2>{api.scan ? "Or paste it" : "To send, paste their code"}</h2></label>
       <input id="theirs" bind:value={theirs} placeholder="hop1…" autocomplete="off" spellcheck="false" />
-      <button class="go" disabled={!theirs.trim() || !hop.tray.length}>Send</button>
+      <button class={{ go: !api.scan }} disabled={!theirs.trim() || !hop.tray.length}>Send</button>
       {#if !hop.tray.length}<p class="soft small">Close this and add something to send first.</p>{/if}
     </form>
   </div>
@@ -39,5 +56,5 @@
 
 <style>
   .qr { width: 220px; height: 220px; justify-self: center; border-radius: 12px; background: #fff; }
-  form { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
+  .to { border-top: 1px solid var(--line); padding-top: 16px; margin-top: 4px; }
 </style>

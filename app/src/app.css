@@ -1,20 +1,34 @@
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#eef2ec, #0d1713);
-  --card: light-dark(#fbfcfa, #15221c);
-  --line: light-dark(#d3dcd2, #26382f);
-  --ink: light-dark(#10231c, #e6efe8);
-  --soft: light-dark(#52655b, #97ab9f);
-  --go: light-dark(#14734a, #63d69c);
-  --on-go: light-dark(#ffffff, #0a1f15);
-  --tint: light-dark(#dcebe0, #1b3328);
-  --bad: light-dark(#a8321f, #ff9c87);
-  --warn: light-dark(#86590a, #eec063);
+  --paper: #eef2ec;
+  --card: #fbfcfa;
+  --line: #d3dcd2;
+  --ink: #10231c;
+  --soft: #52655b;
+  --go: #14734a;
+  --on-go: #ffffff;
+  --tint: #dcebe0;
+  --bad: #a8321f;
+  --warn: #86590a;
   --dot: #f2b91d;
   --round: 16px;
   font: 16px/1.45 "Instrument Sans Variable", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0d1713;
+    --card: #15221c;
+    --line: #26382f;
+    --ink: #e6efe8;
+    --soft: #97ab9f;
+    --go: #63d69c;
+    --on-go: #0a1f15;
+    --tint: #1b3328;
+    --bad: #ff9c87;
+    --warn: #eec063;
+  }
 }
 * { box-sizing: border-box; }
 body { margin: 0; -webkit-user-select: none; user-select: none; }
@@ -50,3 +64,7 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--go); fle
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* The camera is drawn behind a see-through page. */
+.scanning, .scanning body { background: transparent; }
+.scanning main, .scanning dialog { visibility: hidden; }

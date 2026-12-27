@@ -10,10 +10,10 @@ use std::{
 
 use futures_util::StreamExt;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr, Watcher,
     endpoint::{Connection, QuicTransportConfig, SendStream, VarInt, presets},
 };
-use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use iroh_mdns_address_lookup::DiscoveryEvent;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Semaphore, broadcast, oneshot},
@@ -53,6 +53,23 @@ pub struct Config {
     /// Used on first start, before the user has changed anything.
     pub defaults: Settings,
     pub network: Network,
+    /// Opens the `uri` of [`Shared`] entries. Needed on Android, where picked
+    /// files are handles rather than paths.
+    pub opener: Option<Opener>,
+}
+
+pub type Opener = Arc<dyn Fn(&str) -> std::io::Result<std::fs::File> + Send + Sync>;
+
+/// One file or folder behind a handle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shared {
+    pub uri: String,
+    /// Relative path the receiver sees, separated by `/`.
+    pub path: String,
+    pub size: u64,
+    pub modified: Option<u64>,
+    #[serde(default)]
+    pub dir: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +77,7 @@ pub struct Config {
 pub enum Outgoing {
     Path { path: PathBuf },
     Text { text: String },
+    Shared { entries: Vec<Shared> },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,7 +189,10 @@ struct Inner {
     data_dir: PathBuf,
     store: Store,
     endpoint: Endpoint,
-    mdns: Option<MdnsAddressLookup>,
+    mdns: Option<NamedMdns>,
+    /// Counts network changes, so discovery can follow along.
+    generation: tokio::sync::watch::Sender<u64>,
+    opener: Option<Opener>,
     network: Network,
     settings: Mutex<Settings>,
     trusted: Mutex<Vec<TrustedDevice>>,
@@ -227,17 +248,11 @@ impl Node {
 
         let mdns = if config.network == Network::Normal {
             // Discovery is a convenience: without it, Hop codes still work.
-            match MdnsAddressLookup::builder()
-                .service_name(discovery::SERVICE)
-                .advertise(settings.discoverable)
-                .build(endpoint.id())
-            {
+            let label = discovery::label(std::env::consts::OS, &settings.device_name);
+            match NamedMdns::new(endpoint.id(), label, settings.discoverable) {
                 Ok(mdns) => {
                     if let Ok(services) = endpoint.address_lookup() {
-                        services.add(NamedMdns {
-                            inner: mdns.clone(),
-                            label: discovery::label(std::env::consts::OS, &settings.device_name),
-                        });
+                        services.add(mdns.clone());
                     }
                     Some(mdns)
                 }
@@ -255,6 +270,8 @@ impl Node {
             store,
             endpoint,
             mdns,
+            generation: tokio::sync::watch::channel(0).0,
+            opener: config.opener,
             network: config.network,
             settings: Mutex::new(settings),
             trusted: Mutex::new(trusted),
@@ -267,6 +284,7 @@ impl Node {
         }));
         tokio::spawn(node.clone().accept_loop());
         tokio::spawn(node.clone().discovery_loop());
+        tokio::spawn(node.clone().network_loop());
         let downloads = node.settings().download_dir;
         tokio::task::spawn_blocking(move || clean_partials(&downloads));
         tracing::info!(id = %node.0.endpoint.id().fmt_short(), "started");
@@ -399,6 +417,12 @@ impl Node {
         }
     }
 
+    /// Tell Hop the network may have changed. Needed on Android, where native
+    /// code can't notice by itself.
+    pub async fn network_changed(&self) {
+        self.0.endpoint.network_change().await;
+    }
+
     pub async fn shutdown(&self) {
         self.0.endpoint.close().await;
     }
@@ -492,7 +516,8 @@ impl Node {
         items: Vec<Outgoing>,
         cancel: &CancellationToken,
     ) -> Result<Outcome> {
-        let build = tokio::task::spawn_blocking(move || transfer::build_manifest(&items));
+        let opener = self.0.opener.clone();
+        let build = tokio::task::spawn_blocking(move || transfer::build_manifest(&items, opener));
         let manifest = Arc::new(build.await.map_err(internal)??);
         let session = proto::random();
         let mut begun = false;
@@ -907,10 +932,49 @@ impl Node {
         }))
     }
 
+    /// Reopens discovery whenever this device joins or leaves a network.
+    async fn network_loop(self) {
+        let Some(mdns) = &self.0.mdns else { return };
+        let mut addresses = self.0.endpoint.watch_addr();
+        let mut known = local_ips();
+        while addresses.updated().await.is_ok() {
+            // Several updates arrive together when a network comes up.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let now = local_ips();
+            if now == known {
+                continue;
+            }
+            known = now;
+            match mdns.restart() {
+                Ok(()) => {
+                    tracing::info!("network changed, discovery restarted");
+                    self.0.generation.send_modify(|n| *n += 1);
+                }
+                Err(e) => tracing::warn!("discovery could not restart: {e}"),
+            }
+        }
+    }
+
     async fn discovery_loop(self) {
         let Some(mdns) = &self.0.mdns else { return };
-        let mut events = mdns.subscribe().await;
-        while let Some(event) = events.next().await {
+        let mut changes = self.0.generation.subscribe();
+        let mut events = mdns.current().subscribe().await;
+        loop {
+            let event = tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    events = mdns.current().subscribe().await;
+                    self.0.nearby.lock().unwrap().clear();
+                    self.emit(Event::Nearby { devices: vec![] });
+                    continue;
+                }
+                event = events.next() => match event {
+                    Some(event) => event,
+                    None => return,
+                },
+            };
             {
                 let mut nearby = self.0.nearby.lock().unwrap();
                 match event {
@@ -993,6 +1057,14 @@ fn why_closed(conn: &Connection) -> Option<HopError> {
         close::FAILED => Some(HopError::Remote("it stopped the transfer".into())),
         _ => None,
     }
+}
+
+fn local_ips() -> std::collections::BTreeSet<std::net::IpAddr> {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    all.iter()
+        .filter(|i| !i.is_loopback())
+        .map(|i| i.ip())
+        .collect()
 }
 
 fn check_version(theirs: u16) -> Result<()> {

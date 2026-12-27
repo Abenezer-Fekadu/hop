@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
         data_dir,
         defaults: settings,
         network: Network::Normal,
+        opener: None,
     })
     .await
     .map_err(explain)?;

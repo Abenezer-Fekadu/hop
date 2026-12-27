@@ -34,6 +34,10 @@ pub enum HopError {
     Remote(String),
     #[error("The other device sent something unexpected")]
     Protocol(String),
+    #[error("Hop couldn't update itself")]
+    Update(String),
+    #[error("Android needs your permission to update Hop")]
+    InstallBlocked,
     #[error("Hop couldn't start")]
     Start(String),
 }
@@ -55,6 +59,8 @@ impl HopError {
             Self::Corrupt(_) => "HOP-FILE-3",
             Self::Remote(_) => "HOP-REMOTE-1",
             Self::Protocol(_) => "HOP-PROTO-1",
+            Self::Update(_) => "HOP-UPD-1",
+            Self::InstallBlocked => "HOP-UPD-2",
             Self::Start(_) => "HOP-START-1",
         }
     }
@@ -80,6 +86,12 @@ impl HopError {
             Self::Protocol(_) => {
                 "Update Hop on both devices, then export a report if it continues."
             }
+            Self::Update(_) => {
+                "Check the internet connection and try again, or download the newest version from GitHub."
+            }
+            Self::InstallBlocked => {
+                "Turn on \"Allow from this source\" for Hop, come back, and tap Install again."
+            }
             Self::Start(_) => "Run diagnostics to see which part of the setup failed.",
         }
     }
@@ -92,6 +104,7 @@ impl HopError {
             | Self::Security(d)
             | Self::Corrupt(d)
             | Self::Protocol(d)
+            | Self::Update(d)
             | Self::Start(d) => Some(d),
             _ => None,
         }

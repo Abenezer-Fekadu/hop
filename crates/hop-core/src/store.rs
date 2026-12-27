@@ -20,6 +20,10 @@ pub struct Settings {
     pub internet: bool,
     /// Skip the question for devices the user has trusted.
     pub auto_accept_trusted: bool,
+    /// Phones only: keep running, so files can arrive while the app is closed.
+    pub background: bool,
+    /// Download new versions by themselves. Installing still takes a tap.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +34,8 @@ impl Default for Settings {
             discoverable: true,
             internet: true,
             auto_accept_trusted: false,
+            background: false,
+            auto_update: true,
         }
     }
 }

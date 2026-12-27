@@ -77,7 +77,7 @@
     {/each}
     {#if t.paths[0]}
       <div class="row">
-        <button onclick={() => api.reveal(t.paths[0]!)}>Show in folder</button>
+        <button onclick={() => api.reveal(t.paths[0]!)}>{hop.platform === "android" ? "Open" : "Show in folder"}</button>
         <span class="soft small">{t.paths.slice(0, 3).map(baseName).join(", ")}{t.paths.length > 3 ? ` and ${t.paths.length - 3} more` : ""}</span>
       </div>
     {/if}

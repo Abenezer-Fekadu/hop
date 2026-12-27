@@ -1,0 +1,117 @@
+# Push a tag such as v0.2.0 to build, sign and publish that version. Installed
+# copies then find it through latest.json. Needs the HOP_SIGNING secret.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag, the version and the signing secret have to be right
+        env:
+          HOP_SIGNING: ${{ secrets.HOP_SIGNING }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+          [ -n "$HOP_SIGNING" ] || { echo "::error::The HOP_SIGNING secret is missing"; exit 1; }
+
+  build:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          # The oldest Ubuntu here, so the result runs on older systems too.
+          - { os: ubuntu-22.04, name: linux }
+          - { os: windows-latest, name: windows }
+          - { os: ubuntu-24.04, name: android }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: rustup update stable && rustup default stable
+      - run: npm ci
+        working-directory: app
+      - name: Unpack the signing keys
+        env:
+          HOP_SIGNING: ${{ secrets.HOP_SIGNING }}
+        run: |
+          mkdir "$RUNNER_TEMP/keys" out
+          cd "$RUNNER_TEMP/keys"
+          printf '%s' "$HOP_SIGNING" | base64 -d | tar xz
+          # Later steps print their environment, and these logs are public.
+          echo "::add-mask::$(cat password)"
+          echo "::add-mask::$(cat updater.key)"
+          {
+            echo "TAURI_SIGNING_PRIVATE_KEY=$(cat updater.key)"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$(cat password)"
+            echo "HOP_KEYSTORE=$RUNNER_TEMP/keys/hop.jks"
+            echo "HOP_KEYSTORE_PASSWORD=$(cat password)"
+          } >> "$GITHUB_ENV"
+      - if: matrix.name == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev xdg-utils
+      - if: matrix.name != 'android'
+        working-directory: app
+        run: npx tauri build --config src-tauri/tauri.release.conf.json
+      - if: matrix.name == 'linux'
+        run: |
+          for kind in deb AppImage; do
+            file=$(ls target/release/bundle/"${kind,,}"/*."$kind")
+            cp "$file" "out/Hop-linux.$kind"; cp "$file.sig" "out/Hop-linux.$kind.sig"
+          done
+      - if: matrix.name == 'windows'
+        run: |
+          file=$(ls target/release/bundle/nsis/*-setup.exe)
+          cp "$file" out/Hop-windows-setup.exe; cp "$file.sig" out/Hop-windows-setup.exe.sig
+      - if: matrix.name == 'android'
+        uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - if: matrix.name == 'android'
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+          export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          (cd app && npx tauri android build --apk --target aarch64 armv7)
+          cp app/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk out/Hop-android.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify out/Hop-android.apk
+          (cd app && npx tauri signer sign ../out/Hop-android.apk)
+      - if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: out, if-no-files-found: error }
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Write the manifest installed copies read
+        run: |
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          jq -n --arg v "${GITHUB_REF_NAME#v}" --arg b "$base" --arg d "$(date -u +%FT%TZ)" \
+            --rawfile deb out/Hop-linux.deb.sig --rawfile img out/Hop-linux.AppImage.sig \
+            --rawfile win out/Hop-windows-setup.exe.sig --rawfile apk out/Hop-android.apk.sig '{
+              version: $v, pub_date: $d, notes: "",
+              platforms: {
+                "linux-x86_64-deb": { url: "\($b)/Hop-linux.deb", signature: $deb },
+                "linux-x86_64-appimage": { url: "\($b)/Hop-linux.AppImage", signature: $img },
+                "linux-x86_64": { url: "\($b)/Hop-linux.AppImage", signature: $img },
+                "windows-x86_64": { url: "\($b)/Hop-windows-setup.exe", signature: $win },
+                "android": { url: "\($b)/Hop-android.apk", signature: $apk }
+              } }' > out/latest.json
+          rm out/*.sig
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "Hop ${GITHUB_REF_NAME#v}" --generate-notes

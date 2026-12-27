@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     error::{HopError, Result},
-    node::Outgoing,
+    node::{Opener, Outgoing},
     paths::{Placer, safe_relative},
     protocol::{Have, Item, MAX_ITEMS, MAX_TEXT},
 };
@@ -35,12 +35,36 @@ const HEADER: usize = 12;
 
 pub struct Manifest {
     pub items: Vec<Item>,
-    /// Source path for each `Item::File`, by index.
-    pub sources: HashMap<u32, PathBuf>,
+    /// Where to read each `Item::File` from, by index.
+    sources: HashMap<u32, Source>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Path(PathBuf),
+    Handle(String, Opener),
+}
+
+impl Source {
+    fn open(&self) -> std::io::Result<fs::File> {
+        match self {
+            Self::Path(p) => fs::File::open(p),
+            Self::Handle(uri, opener) => opener(uri),
+        }
+    }
+}
+
+impl Manifest {
+    fn name(&self, index: u32) -> PathBuf {
+        match &self.items[index as usize] {
+            Item::File { path, .. } => path.into(),
+            _ => PathBuf::new(),
+        }
+    }
 }
 
 /// Expands what the user picked into a flat list. Blocking.
-pub fn build_manifest(outgoing: &[Outgoing]) -> Result<Manifest> {
+pub fn build_manifest(outgoing: &[Outgoing], opener: Option<Opener>) -> Result<Manifest> {
     let mut m = Manifest {
         items: vec![],
         sources: HashMap::new(),
@@ -54,6 +78,25 @@ pub fn build_manifest(outgoing: &[Outgoing]) -> Result<Manifest> {
                 m.items.push(Item::Text { text: text.clone() });
             }
             Outgoing::Path { path } => add_path(&mut m, path)?,
+            Outgoing::Shared { entries } => {
+                let opener = opener
+                    .clone()
+                    .ok_or_else(|| HopError::file("selection", "it can't be opened here"))?;
+                for e in entries {
+                    let path = e.path.clone();
+                    if e.dir {
+                        m.items.push(Item::Dir { path });
+                        continue;
+                    }
+                    let source = Source::Handle(e.uri.clone(), opener.clone());
+                    m.sources.insert(m.items.len() as u32, source);
+                    m.items.push(Item::File {
+                        path,
+                        size: e.size,
+                        modified: e.modified,
+                    });
+                }
+            }
         }
         if m.items.len() > MAX_ITEMS {
             return Err(HopError::file(
@@ -90,8 +133,10 @@ fn add_path(m: &mut Manifest, picked: &Path) -> Result<()> {
             let meta = entry
                 .metadata()
                 .map_err(|e| HopError::file(entry.path(), e))?;
-            m.sources
-                .insert(m.items.len() as u32, entry.path().to_path_buf());
+            m.sources.insert(
+                m.items.len() as u32,
+                Source::Path(entry.path().to_path_buf()),
+            );
             m.items.push(Item::File {
                 path,
                 size: meta.len(),
@@ -150,6 +195,7 @@ pub async fn send_files(
         .map(Ok)
         .try_for_each_concurrent(PARALLEL, |(index, size)| {
             let source = manifest.sources[&index].clone();
+            let name = manifest.name(index);
             let have = have.get(&index).cloned();
             let moved = moved.clone();
             async move {
@@ -157,7 +203,7 @@ pub async fn send_files(
                     .open_uni()
                     .await
                     .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
-                send_file(&mut s, index, source, size, have, moved).await
+                send_file(&mut s, index, source, name, size, have, moved).await
             }
         })
         .await
@@ -166,14 +212,16 @@ pub async fn send_files(
 async fn send_file(
     s: &mut SendStream,
     index: u32,
-    source: PathBuf,
+    source: Source,
+    name: PathBuf,
     size: u64,
     have: Option<Have>,
     moved: Arc<AtomicU64>,
 ) -> Result<()> {
     let (tx, mut rx) = mpsc::channel::<Bytes>(QUEUE);
-    let reader =
-        tokio::task::spawn_blocking(move || read_file(&source, index, size, have, &tx, &moved));
+    let reader = tokio::task::spawn_blocking(move || {
+        read_file(&source, &name, index, size, have, &tx, &moved)
+    });
     let lost = |e: iroh::endpoint::WriteError| HopError::ConnectionLost(e.to_string());
     while let Some(chunk) = rx.recv().await {
         s.write_chunk(chunk).await.map_err(lost)?;
@@ -188,6 +236,7 @@ async fn send_file(
 
 /// Emits a header (index, start offset), the bytes, then the whole-file hash.
 fn read_file(
+    source: &Source,
     path: &Path,
     index: u32,
     size: u64,
@@ -196,7 +245,7 @@ fn read_file(
     moved: &AtomicU64,
 ) -> Result<()> {
     let err = |e: std::io::Error| HopError::file(path, e);
-    let mut file = fs::File::open(path).map_err(err)?;
+    let mut file = source.open().map_err(err)?;
     let mut hasher = blake3::Hasher::new();
     let mut start = 0;
     if let Some(h) = have.filter(|h| h.offset > 0 && h.offset <= size) {
@@ -209,7 +258,8 @@ fn read_file(
                 "partial copy differs, sending the file from the start"
             );
             hasher = blake3::Hasher::new();
-            file.seek(SeekFrom::Start(0)).map_err(err)?;
+            // Some handles are streams that can't be rewound, so open it again.
+            file = source.open().map_err(err)?;
         }
     }
     let mut header = Vec::with_capacity(HEADER);

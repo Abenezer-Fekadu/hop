@@ -26,6 +26,8 @@ const empty: Summary = { files: 0, texts: 0, bytes: 0, names: [] };
 class Hop {
   settings = $state<Settings | null>(null);
   platform = $state("");
+  version = $state("");
+  update = $state<{ version: string; phase: "found" | "downloading" | "ready" | "installing"; percent: number } | null>(null);
   nearby = $state<Device[]>([]);
   trusted = $state<{ id: string; name: string }[]>([]);
   tray = $state<Outgoing[]>([]);
@@ -37,22 +39,71 @@ class Hop {
 
   async start() {
     await api.listen((e) => this.on(e));
-    await api.onDrop((a) => (this.dragging = a), (paths) => this.addPaths(paths));
+    await api.onDrop((a) => (this.dragging = a), (paths) => this.add(paths.map((path) => ({ kind: "path", path }))));
     await this.refresh();
+    await api.onShared((items) => this.add(items));
+    const look = () => this.settings?.auto_update && this.checkUpdate().catch(() => {});
+    void look();
+    setInterval(look, 6 * 3600 * 1000);
   }
 
   async refresh() {
     try {
       const s = await api.snapshot();
-      Object.assign(this, { settings: s.settings, platform: s.platform, nearby: s.nearby, trusted: s.trusted, startError: null });
+      Object.assign(this, { settings: s.settings, platform: s.platform, version: s.version, nearby: s.nearby, trusted: s.trusted, startError: null });
     } catch (e) {
       this.startError = asFailure(e);
     }
   }
 
-  addPaths(paths: string[]) {
-    const known = new Set(this.tray.map((i) => (i.kind === "path" ? i.path : "")));
-    this.tray.push(...paths.filter((p) => !known.has(p)).map((path) => ({ kind: "path" as const, path })));
+  add(items: Outgoing[]) {
+    const key = (i: Outgoing) => (i.kind === "path" ? i.path : i.kind === "shared" ? i.entries[0]?.uri || i.entries[1]?.uri : null);
+    const known = new Set(this.tray.map(key));
+    this.tray.push(...items.filter((i) => !key(i) || !known.has(key(i))));
+  }
+
+  async pick(folder: boolean) {
+    try {
+      this.add(await api.pick(folder));
+    } catch (e) {
+      this.show(e);
+    }
+  }
+
+  show(e: unknown) {
+    const f = asFailure(e);
+    this.notice = `${f.message}. ${f.hint}`;
+  }
+
+  /** Finds a newer version and downloads it. Installing waits for a tap. */
+  async checkUpdate(): Promise<boolean> {
+    if (this.update && this.update.phase !== "found") return true;
+    const found = await api.checkUpdate();
+    if (!found) return false;
+    this.update = { version: found.version, phase: "downloading", percent: 0 };
+    try {
+      await api.downloadUpdate((moved, total) => {
+        if (total) this.update!.percent = Math.floor((moved * 100) / total);
+      });
+      this.update.phase = "ready";
+    } catch (e) {
+      this.update = null;
+      throw e;
+    }
+    return true;
+  }
+
+  async installUpdate() {
+    if (!this.update) return;
+    this.update.phase = "installing";
+    try {
+      await api.installUpdate();
+    } catch (e) {
+      const f = asFailure(e);
+      if (f.code === "HOP-NET-4") this.notice = "A transfer is running. Install the update when it is done.";
+      else if (f.code !== "HOP-USER-2") this.show(e);
+      this.update.phase = "ready";
+    }
   }
 
   /** Returns false when the send couldn't start, so forms can keep their content. */
@@ -65,8 +116,7 @@ class Hop {
       this.tray = [];
       return true;
     } catch (e) {
-      const f = asFailure(e);
-      this.notice = `${f.message}. ${f.hint}`;
+      this.show(e);
       return false;
     }
   }
@@ -151,6 +201,14 @@ export function describe(s: Summary): string {
   if (s.files) parts.push(`${s.files.toLocaleString()} file${s.files === 1 ? "" : "s"}, ${bytes(s.bytes)}`);
   if (s.texts) parts.push(s.texts === 1 ? "a message" : `${s.texts} messages`);
   return parts.join(" and ") || "a folder";
+}
+
+export function itemName(item: Outgoing): string {
+  if (item.kind === "text") return item.text;
+  if (item.kind === "path") return baseName(item.path);
+  const files = item.entries.filter((e) => !e.dir);
+  const name = item.entries[0]?.path ?? "File";
+  return item.entries[0]?.dir ? `${name} (${files.length} files)` : name;
 }
 
 export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;

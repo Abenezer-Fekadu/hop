@@ -8,7 +8,7 @@ const devices: Device[] = [
 ];
 const settings: Settings = {
   device_name: "This laptop", download_dir: "/home/me/Downloads",
-  discoverable: true, internet: true, auto_accept_trusted: false,
+  discoverable: true, internet: true, auto_accept_trusted: false, background: false, auto_update: true,
 };
 
 /** A fake engine. `window.hop` lets tests and designers trigger any event. */
@@ -29,8 +29,13 @@ export function simulated(): Api {
   return {
     listen: async (on) => { emit = on; },
     onDrop: async () => {},
-    snapshot: async () => ({ settings: { ...settings }, nearby: devices, trusted: [{ id: "a", name: "Pixel 9" }], platform: "linux" }),
-    pick: async (folder) => (folder ? ["/home/me/Pictures/Lalibela trip"] : ["/home/me/Report.pdf", "/home/me/IMG_2041.jpg"]),
+    snapshot: async () => ({ settings: { ...settings }, nearby: devices, trusted: [{ id: "a", name: "Pixel 9" }], platform: new URLSearchParams(location.search).get("platform") ?? "linux", version: "0.1.0" }),
+    pick: async (folder) => (folder ? ["/home/me/Pictures/Lalibela trip"] : ["/home/me/Report.pdf", "/home/me/IMG_2041.jpg"]).map((path) => ({ kind: "path", path })),
+    onShared: async () => {},
+    scan: (stop) => stop.then(() => null),
+    checkUpdate: async () => (location.search.includes("update") ? { version: "0.3.0", notes: "" } : null),
+    downloadUpdate: async (progress) => { for (let i = 1; i <= 10; i++) { await sleep(60); progress(i, 10); } },
+    installUpdate: async () => { throw { code: "HOP-UPD-1", message: "Hop couldn't update itself", hint: "This is a simulation." }; },
     send: async (to, items) => {
       const id = String(++next);
       const peer = devices.find((d) => d.id === to) ?? devices[1]!;

@@ -16,8 +16,8 @@ mod transfer;
 
 pub use error::{HopError, Result};
 pub use node::{
-    Config, Decision, Device, Event, ItemSummary, Network, Node, Outgoing, PathInfo, PathKind,
-    Peer, TransferId,
+    Config, Decision, Device, Event, ItemSummary, Network, Node, Opener, Outgoing, PathInfo,
+    PathKind, Peer, Shared, TransferId,
 };
 pub use store::{Settings, TrustedDevice};
 pub use ticket::qr_svg;

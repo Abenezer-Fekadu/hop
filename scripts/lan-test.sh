@@ -38,6 +38,15 @@ if echo n | send --text "secret plans" >"$work/send2.txt" 2>&1; then fail "a ref
 grep -q "secret plans" "$work/receive.txt" && fail "content was sent without confirmation"
 echo "ok  nothing is sent when the numbers don't match"
 
+# Move both devices to another network: discovery has to follow.
+ip -n $a addr del 10.77.0.1/24 dev eth0; ip -n $b addr del 10.77.0.2/24 dev eth0
+ip -n $a addr add 10.78.0.1/24 dev eth0; ip -n $b addr add 10.78.0.2/24 dev eth0
+for n in $a $b; do ip -n $n route replace default dev eth0; done
+sleep 4
+send --yes --text "after moving" >"$work/send5.txt" 2>&1 || fail "discovery after a network change"
+grep -q "after moving" "$work/receive.txt" || fail "text after a network change"
+echo "ok  still found after switching networks"
+
 head -c 1000000000 /dev/urandom >"$work/big.bin"
 send --yes "$work/big.bin" >"$work/send3.txt" 2>&1 || fail "1 GB transfer"
 cmp "$work/big.bin" "$work/in/big.bin" || fail "1 GB differs"

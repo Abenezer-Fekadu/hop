@@ -3,6 +3,7 @@
   import Connect from "./lib/Connect.svelte";
   import Devices from "./lib/Devices.svelte";
   import Prompt from "./lib/Prompt.svelte";
+  import Scanner from "./lib/Scanner.svelte";
   import Settings from "./lib/Settings.svelte";
   import Transfer from "./lib/Transfer.svelte";
   import Trouble from "./lib/Trouble.svelte";
@@ -47,6 +48,19 @@
     </section>
   {/if}
 
+  {#if hop.update}
+    <section class="alert update" aria-live="polite">
+      {#if hop.update.phase === "downloading"}
+        <span>Downloading Hop {hop.update.version}, {hop.update.percent}%</span>
+      {:else}
+        <span>Hop {hop.update.version} is ready</span>
+        <button class="go" disabled={hop.update.phase === "installing"} onclick={() => hop.installUpdate()}>
+          {hop.update.phase === "installing" ? "Installing" : hop.platform === "android" ? "Install" : "Restart to update"}
+        </button>
+      {/if}
+    </section>
+  {/if}
+
   <div class="columns">
     <Compose />
     <Devices onconnect={() => (sheet = "code")} ontrouble={() => (sheet = "trouble")} />
@@ -54,6 +68,7 @@
 </main>
 
 {#if sheet === "code"}<Connect onclose={close} />{/if}
+<Scanner />
 {#if sheet === "settings" && hop.settings}<Settings onclose={close} />{/if}
 {#if sheet === "trouble"}<Trouble onclose={close} oncode={() => (sheet = "code")} />{/if}
 {#if hop.questions[0]}
@@ -62,7 +77,7 @@
 
 <style>
   main {
-    max-width: 960px; margin: 0 auto; min-height: 100dvh;
+    max-width: 960px; margin: 0 auto; min-height: 100vh; min-height: 100dvh;
     padding: max(16px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
       max(32px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     display: grid; gap: 20px; align-content: start; grid-template-columns: minmax(0, 1fr);
@@ -78,4 +93,5 @@
     display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; justify-content: space-between;
     padding: 12px 16px; border-radius: var(--round); background: var(--card); border: 1px solid var(--bad);
   }
+  .update { border-color: var(--go); }
 </style>

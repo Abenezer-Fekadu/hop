@@ -25,6 +25,9 @@ impl Dev {
                 ..Default::default()
             },
             network: Network::Loopback,
+            opener: Some(std::sync::Arc::new(|uri| {
+                fs::File::open(uri.trim_start_matches("test:"))
+            })),
         })
         .await
         .unwrap();
@@ -125,6 +128,34 @@ async fn sends_folders_files_and_text() {
     assert_eq!(fs::read(got.join("note.txt")).unwrap(), b"already here");
     assert_eq!(fs::read(got.join("note (2).txt")).unwrap(), b"hi");
     assert_eq!(fs::read_dir(got.join(".hop-partial")).unwrap().count(), 0);
+}
+
+/// Android hands over files as handles, with names that aren't their paths.
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_from_handles() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let real = src.path().join("1000042");
+    fs::write(&real, noise(2_000_000)).unwrap();
+    let entry = |path: &str, dir| hop_core::Shared {
+        uri: format!("test:{}", real.display()),
+        path: path.into(),
+        size: if dir { 0 } else { 2_000_000 },
+        modified: Some(1_700_000_000),
+        dir,
+    };
+    let entries = vec![entry("Camera", true), entry("Camera/IMG 1.jpg", false)];
+    a.node
+        .send(&b.node.ticket(), vec![Outgoing::Shared { entries }])
+        .unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.finished().await;
+    a.finished().await;
+    assert_eq!(
+        fs::read(b.downloads().join("Camera/IMG 1.jpg")).unwrap(),
+        noise(2_000_000)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

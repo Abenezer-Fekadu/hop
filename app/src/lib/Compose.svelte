@@ -1,14 +1,10 @@
 <script lang="ts">
-  import { api } from "./api";
-  import { baseName, hop } from "./state.svelte";
+  import { hop, itemName } from "./state.svelte";
 
   let writing = $state(false);
   let text = $state("");
   const touch = matchMedia("(pointer: coarse)").matches;
 
-  async function pick(folder: boolean) {
-    hop.addPaths(await api.pick(folder));
-  }
   function addText() {
     if (text.trim()) hop.tray.push({ kind: "text", text });
     text = "";
@@ -29,9 +25,9 @@
     <ul>
       {#each hop.tray as item, i (item)}
         <li>
-          <span class="name">{item.kind === "path" ? baseName(item.path) : item.text}</span>
+          <span class="name">{itemName(item)}</span>
           <button class="plain small" onclick={() => hop.tray.splice(i, 1)}
-            aria-label="Remove {item.kind === 'path' ? baseName(item.path) : 'text'}">Remove</button>
+            aria-label="Remove {item.kind === 'text' ? 'text' : itemName(item)}">Remove</button>
         </li>
       {/each}
     </ul>
@@ -55,8 +51,8 @@
     </div>
   {:else}
     <div class="row">
-      <button onclick={() => pick(false)}>Add files</button>
-      <button onclick={() => pick(true)}>Add folder</button>
+      <button onclick={() => hop.pick(false)}>Add files</button>
+      <button onclick={() => hop.pick(true)}>Add folder</button>
       <button onclick={() => (writing = true)}>Write text</button>
     </div>
   {/if}

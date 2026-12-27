@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: ["**"]
   pull_request:
 permissions:
   contents: read
@@ -28,3 +28,60 @@ jobs:
         working-directory: app
       - if: runner.os == 'Linux'
         run: cargo build --release -p hop-cli && sudo scripts/lan-test.sh
+
+  android:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 35]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      HOP_UPDATE_URL: http://10.0.2.2:8787/latest.json
+      # With debug information the app is half a gigabyte.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with: { key: android }
+      - name: Install the NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - run: cargo build --release -p hop-cli
+      - name: Build this version and a pretend next one
+        working-directory: app
+        run: |
+          npm ci
+          # A throwaway key, so tests never need the real one.
+          npx tauri signer generate -p test -w "$RUNNER_TEMP/key" --ci
+          cp "$RUNNER_TEMP/key.pub" src-tauri/updater.pub
+          apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          npx tauri android build --debug --apk --target x86_64
+          cp $apk "$RUNNER_TEMP/old.apk"
+          npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
+          cp $apk "$RUNNER_TEMP/new.apk"
+          npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
+      - run: npm install --no-save --prefix scripts playwright-core@1
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 6G
+          script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "android-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }
