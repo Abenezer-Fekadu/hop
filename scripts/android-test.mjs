@@ -90,6 +90,8 @@ const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
 async function main() {
+  // A fresh emulator updates Google's apps, which closes others while they run.
+  try { sh("pm disable-user --user 0 com.android.vending"); } catch (e) { console.log(e.message); }
   adb("install", "-r", oldApk);
   sh(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
 
