@@ -24,7 +24,7 @@
   async function look() {
     looking = "Checking";
     try {
-      looking = (await hop.checkUpdate()) ? "Ready to install on the Send screen" : "This is the newest version";
+      looking = (await hop.checkUpdate()) ? "Ready to install, above" : "This is the newest version";
     } catch (e) {
       looking = asFailure(e).message;
     }
@@ -33,6 +33,21 @@
 
 <div class="page">
   <h1>Settings</h1>
+
+  {#if hop.update}
+    <section class="update" aria-live="polite">
+      <div class="line">
+        {#if hop.update.phase === "downloading"}
+          <span>Downloading Hop {hop.update.version}, {hop.update.percent}%</span>
+        {:else}
+          <span>Hop {hop.update.version} is ready<small class="soft">Takes a few seconds. Your settings stay.</small></span>
+          <button class="go" disabled={hop.update.phase === "installing"} onclick={() => hop.installUpdate()}>
+            {hop.update.phase === "installing" ? "Installing" : phone ? "Install" : "Restart to update"}
+          </button>
+        {/if}
+      </div>
+    </section>
+  {/if}
 
   <section>
     <h2>This device</h2>
@@ -98,6 +113,7 @@
 
 <style>
   section { background: var(--card); border-radius: 22px; padding: 16px 18px; display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+  .update { background: var(--tint); }
   .line { display: flex; align-items: center; gap: 12px; min-height: 48px; }
   .line > span { flex: 1; min-width: 0; }
   small { display: block; font-size: 0.875rem; overflow-wrap: anywhere; }

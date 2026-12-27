@@ -18,17 +18,22 @@ const work = mkdtempSync(join(tmpdir(), "hop-android-"));
 mkdirSync(shots, { recursive: true });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const adb = (...a) => execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 28 }).trim();
+const adb = (...a) => execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120_000 }).trim();
 const sh = (cmd) => adb("shell", cmd);
 const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-const ok = (text) => console.log(`ok  ${text}`);
+const began = Date.now();
+const ok = (text) => console.log(`ok  ${text} (${Math.round((Date.now() - began) / 1000)} s in)`);
 function shot(name) {
   const file = join(shots, `${name}.png`);
   writeFileSync(file, execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 1 << 26 }));
   // A small copy in the log, for reading results without downloading them.
   if (process.env.SHOTS_IN_LOG) {
-    const small = execFileSync("convert", [file, "-resize", "320x", "-quality", "55", "jpg:-"]);
-    console.log(`SHOT ${name} ${small.toString("base64")}`);
+    try {
+      const small = execFileSync("convert", [file, "-resize", "320x", "-quality", "55", "jpg:-"], { timeout: 20_000 });
+      console.log(`SHOT ${name} ${small.toString("base64")}`);
+    } catch (e) {
+      console.log(`no picture of ${name}: ${e.message.slice(0, 200)}`);
+    }
   }
 }
 function check(value, what) {
@@ -56,11 +61,14 @@ function start(name, ...args) {
   return p;
 }
 
-let device;
+/** Some of these calls wait forever when the app hangs. */
+const within = (seconds, what, work) =>
+  Promise.race([work, sleep(seconds * 1000).then(() => { throw new Error(`timed out: ${what}`); })]);
+
 async function page() {
-  device = (await _android.devices())[0];
-  const view = await device.webView({ pkg }, { timeout: 60_000 });
-  const p = await view.page();
+  const [device] = await within(30, "finding the emulator", _android.devices());
+  const view = await within(90, "finding the app's page", device.webView({ pkg }));
+  const p = await within(60, "connecting to the app's page", view.page());
   p.setDefaultTimeout(60_000);
   await p.getByRole("heading", { name: "What to send" }).waitFor();
   return p;
@@ -208,7 +216,9 @@ async function main() {
   sh(`am force-stop ${pkg}`);
   front();
   p = await page();
-  await p.getByRole("button", { name: "Install", exact: true }).waitFor({ timeout: 120_000 });
+  await p.getByRole("button", { name: "an update is ready" }).click({ timeout: 120_000 });
+  await p.getByRole("button", { name: "Install", exact: true }).waitFor();
+  await sleep(500);
   shot("7-update");
   await p.getByRole("button", { name: "Install", exact: true }).click();
   await until("the new version", 90, () => {
@@ -236,13 +246,15 @@ async function main() {
 
 let failed = false;
 try {
-  await main();
+  const limit = sleep(12 * 60_000).then(() => { throw new Error("the whole test took too long"); });
+  await Promise.race([main(), limit]);
 } catch (e) {
   failed = true;
   console.log(`FAIL: ${e.message}`);
-  shot("failure");
+  try { shot("failure"); } catch (e) { console.log(e.message); }
   for (const r of running) console.log("--- hop\n" + r.out.slice(-1500));
   console.log(sh(`logcat -d -t 400 | grep -iE "hop|RustStdout|AndroidRuntime|chromium" | tail -120`));
+  console.log(sh("logcat -d -b events -t 2000 | grep -E 'am_anr|am_crash|am_proc_died' | tail; dumpsys activity lastanr | head -80"));
   try { console.log(sh(`run-as ${pkg} sh -c 'tail -n 60 $(find . -name "hop*.log")'`)); } catch {}
 }
 for (const r of running) r.kill();

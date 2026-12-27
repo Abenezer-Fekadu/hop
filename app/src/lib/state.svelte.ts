@@ -34,6 +34,8 @@ export interface Target extends Device { away: boolean }
 export type Tab = "send" | "history" | "settings";
 export type SheetName = "code" | "trouble" | "text" | "apps" | "what";
 
+export const isRunning = (t: Transfer) => t.phase !== "done" && t.phase !== "failed";
+
 class Hop {
   settings = $state<Settings | null>(null);
   platform = $state("");
@@ -62,7 +64,7 @@ class Hop {
     const all = [...near, ...away.map((k) => ({ ...k, name: k.label || k.name, away: true }))];
     return all.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.away) - Number(b.away));
   });
-  running = $derived(this.transfers.filter((t) => t.phase !== "done" && t.phase !== "failed").length);
+  running = $derived(this.transfers.filter((t) => isRunning(t)).length);
 
   async start() {
     await api.listen((e) => this.on(e));

@@ -1,20 +1,20 @@
 <script lang="ts">
-  import { flip } from "svelte/animate";
   import { prefersReducedMotion } from "svelte/motion";
   import { fly, slide } from "svelte/transition";
   import AppsSheet from "./lib/AppsSheet.svelte";
   import Compose from "./lib/Compose.svelte";
   import Connect from "./lib/Connect.svelte";
   import Devices from "./lib/Devices.svelte";
+  import Flights from "./lib/Flights.svelte";
   import History from "./lib/History.svelte";
   import Icon from "./lib/Icon.svelte";
-  import { move, quick, rise } from "./lib/motion";
+  import { quick, rise } from "./lib/motion";
+  import Presence from "./lib/Presence.svelte";
   import Prompt from "./lib/Prompt.svelte";
   import Scanner from "./lib/Scanner.svelte";
   import Settings from "./lib/Settings.svelte";
   import { hop, type Tab } from "./lib/state.svelte";
   import TextSheet from "./lib/TextSheet.svelte";
-  import Transfer from "./lib/Transfer.svelte";
   import Trouble from "./lib/Trouble.svelte";
   import WhatSheet from "./lib/WhatSheet.svelte";
 
@@ -61,8 +61,9 @@
       Hop
     </span>
     {#each tabs as [tab, label] (tab)}
-      <button class="tab" aria-current={hop.tab === tab ? "page" : undefined} onclick={() => (hop.tab = tab)}>
-        <span class="mark"><Icon name={tab} />{#if tab === "send" && hop.running}<i></i>{/if}</span>{label}
+      <button class="tab" aria-current={hop.tab === tab ? "page" : undefined}
+        aria-label={tab === "settings" && hop.update?.phase === "ready" ? "Settings, an update is ready" : undefined} onclick={() => (hop.tab = tab)}>
+        <span class="mark"><Icon name={tab} />{#if tab === "send" ? hop.running : tab === "settings" && hop.update?.phase === "ready"}<i></i>{/if}</span>{label}
       </button>
     {/each}
   </nav>
@@ -84,21 +85,8 @@
     {#key hop.tab}
       <div class="view" in:fly={rise()}>
         {#if hop.tab === "send"}
-          {#if hop.update}
-            <section class="alert update" aria-live="polite">
-              {#if hop.update.phase === "downloading"}
-                <span>Downloading Hop {hop.update.version}, {hop.update.percent}%</span>
-              {:else}
-                <span>Hop {hop.update.version} is ready</span>
-                <button class="go" disabled={hop.update.phase === "installing"} onclick={() => hop.installUpdate()}>
-                  {hop.update.phase === "installing" ? "Installing" : hop.platform === "android" ? "Install" : "Restart to update"}
-                </button>
-              {/if}
-            </section>
-          {/if}
-          {#each hop.transfers as t (t.id)}
-            <div in:fly={rise(-20)} out:slide={quick()} animate:flip={move()}><Transfer {t} /></div>
-          {/each}
+          <Presence />
+          <Flights />
           <div class="columns"><Compose /><Devices /></div>
         {:else if hop.tab === "history"}
           <History />
@@ -161,5 +149,4 @@
     margin: 0 auto; padding: 12px 16px; border-radius: var(--round); background: var(--card); border: 1px solid var(--bad);
   }
   main > .alert { margin-bottom: 20px; }
-  .update { border-color: var(--go); width: 100%; }
 </style>
