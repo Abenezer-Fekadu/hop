@@ -352,6 +352,7 @@ impl Node {
                     port,
                     platform: std::env::consts::OS.into(),
                     name: discovery::short(&settings.device_name).into(),
+                    ips: Vec::new(),
                 };
                 Beacon::open(me, settings.discoverable)
                     .inspect_err(|e| tracing::warn!("asking around is off: {e}"))
@@ -1468,7 +1469,10 @@ impl Node {
     }
 
     fn beacon_heard(&self, who: beacon::Who, ip: Ipv4Addr) {
-        let addr = EndpointAddr::new(who.id).with_ip_addr((ip, who.port).into());
+        let mut addr = EndpointAddr::new(who.id);
+        for ip in who.reached_at(ip) {
+            addr = addr.with_ip_addr((ip, who.port).into());
+        }
         self.0.heard.set_endpoint_info(EndpointInfo::from(addr));
         let label = (clean_platform(&who.platform), proto::clean_name(&who.name));
         let changed = {

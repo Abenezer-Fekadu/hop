@@ -11,7 +11,7 @@
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -29,6 +29,7 @@ const SWEEP_ALONE: Duration = Duration::from_secs(60);
 const SWEEP_IN_COMPANY: Duration = Duration::from_secs(300);
 /// More devices than any home has, so nobody can fill the memory.
 const MAX_DEVICES: usize = 200;
+const MAX_IPS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Who {
@@ -37,6 +38,22 @@ pub struct Who {
     pub port: u16,
     pub platform: String,
     pub name: String,
+    /// The addresses this device knows as its own, see [`Who::reached_at`].
+    #[serde(default)]
+    pub ips: Vec<Ipv4Addr>,
+}
+
+impl Who {
+    /// Where to connect, after a packet from `from`. If the device doesn't know
+    /// that address, something in between rewrote it, and it may work in one
+    /// direction only. Then its own addresses are the better guess.
+    pub fn reached_at(&self, from: Ipv4Addr) -> Vec<Ipv4Addr> {
+        let own = || self.ips.iter().copied().filter(|ip| is_nearby(*ip));
+        if own().any(|ip| ip == from) || own().next().is_none() {
+            return vec![from];
+        }
+        own().take(MAX_IPS).collect()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,6 +78,8 @@ pub enum Heard {
 pub struct Beacon {
     socket: Arc<UdpSocket>,
     me: Who,
+    /// Changes with the network.
+    ips: Arc<Mutex<Vec<Ipv4Addr>>>,
     visible: bool,
 }
 
@@ -78,12 +97,16 @@ impl Beacon {
         Ok(Self {
             socket: Arc::new(UdpSocket::from_std(socket.into())?),
             me,
+            ips: Arc::new(Mutex::new(own_ips())),
             visible,
         })
     }
 
     async fn tell(&self, to: SocketAddrV4, ask: bool, knock: bool) {
-        let who = (self.visible || knock).then(|| self.me.clone());
+        let who = (self.visible || knock).then(|| Who {
+            ips: self.ips.lock().unwrap().clone(),
+            ..self.me.clone()
+        });
         let packet = Packet {
             hop: 1,
             ask,
@@ -152,6 +175,7 @@ impl Beacon {
                     peers.retain(|_, (_, last)| last.elapsed() < GONE);
                     if asked.is_none_or(|t| t.elapsed() >= ASK_EVERY) {
                         asked = Some(Instant::now());
+                        *self.ips.lock().unwrap() = own_ips();
                         for net in networks() {
                             self.tell(SocketAddrV4::new(net.broadcast(), PORT), true, false).await;
                         }
@@ -176,7 +200,20 @@ impl Beacon {
 
 fn is_local(ip: Ipv4Addr) -> bool {
     // An emulated phone reaches this computer through its loopback address.
-    ip.is_private() || ip.is_link_local() || ip.is_loopback()
+    is_nearby(ip) || ip.is_loopback()
+}
+
+fn is_nearby(ip: Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_link_local()
+}
+
+fn own_ips() -> Vec<Ipv4Addr> {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    let ips = all.iter().filter_map(|i| match i.ip() {
+        std::net::IpAddr::V4(ip) if is_nearby(ip) => Some(ip),
+        _ => None,
+    });
+    ips.take(MAX_IPS).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,7 +251,7 @@ fn networks() -> Vec<Net> {
     all.iter()
         .filter(|i| !SKIP.iter().any(|s| i.name.starts_with(s)))
         .filter_map(|i| match &i.addr {
-            if_addrs::IfAddr::V4(a) if is_local(a.ip) && !a.ip.is_loopback() => Some(Net {
+            if_addrs::IfAddr::V4(a) if is_nearby(a.ip) => Some(Net {
                 ip: a.ip,
                 prefix: u32::from(a.netmask).count_ones() as u8,
             }),
@@ -247,12 +284,30 @@ mod tests {
     }
 
     #[test]
+    fn a_rewritten_address_is_not_used() {
+        let ip = |d| Ipv4Addr::new(192, 168, 1, d);
+        let who = |ips: &[Ipv4Addr]| Who {
+            id: iroh::SecretKey::from_bytes(&[7; 32]).public(),
+            port: 1,
+            platform: "linux".into(),
+            name: "x".into(),
+            ips: ips.to_vec(),
+        };
+        assert_eq!(who(&[ip(5), ip(6)]).reached_at(ip(6)), [ip(6)]);
+        assert_eq!(who(&[ip(5), ip(6)]).reached_at(ip(9)), [ip(5), ip(6)]);
+        assert_eq!(who(&[]).reached_at(ip(9)), [ip(9)]);
+        // Never sends anyone to an address on the internet.
+        assert_eq!(who(&[[8, 8, 8, 8].into()]).reached_at(ip(9)), [ip(9)]);
+    }
+
+    #[test]
     fn a_packet_fits_and_strangers_data_is_refused() {
         let who = Who {
             id: iroh::SecretKey::from_bytes(&[7; 32]).public(),
             port: 1,
             platform: "android".into(),
             name: "\"".repeat(120),
+            ips: vec![Ipv4Addr::new(192, 168, 100, 100); MAX_IPS],
         };
         let packet = Packet {
             hop: 1,
