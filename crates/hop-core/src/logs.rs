@@ -22,7 +22,7 @@ pub fn init(data_dir: &Path, terminal: bool) -> std::io::Result<Guard> {
         .map_err(std::io::Error::other)?;
     let (writer, guard) = tracing_appender::non_blocking(file);
     let filter = EnvFilter::try_from_env("HOP_LOG")
-        .unwrap_or_else(|_| EnvFilter::new("warn,hop_core=debug"));
+        .unwrap_or_else(|_| EnvFilter::new("warn,hop_core=debug,iroh::_events::path=debug"));
     tracing_subscriber::registry()
         .with(filter)
         .with(fmt::layer().with_ansi(false).with_writer(writer))

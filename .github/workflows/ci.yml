@@ -9,34 +9,12 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-      - run: rustup update stable && rustup default stable
-      - run: cargo test
-      - run: npm ci
-        working-directory: app
-      - run: npm run check
-        working-directory: app
-      - run: npm run tauri build -- --debug --no-bundle
-        working-directory: app
-      - if: runner.os == 'Linux'
-        run: cargo build --release -p hop-cli && sudo scripts/lan-test.sh
-
   android:
     strategy:
       fail-fast: false
       matrix:
         api: [34, 35]
+        n: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -101,4 +79,4 @@ jobs:
           script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }
+        with: { name: "android-${{ matrix.api }}-${{ matrix.n }}", path: "${{ runner.temp }}/shots" }

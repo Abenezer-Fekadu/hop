@@ -158,6 +158,7 @@ async function main() {
   shot("3-sent");
   ok(`phone to laptop, 60 MB, file intact: ${receiver.out.match(/Done.*/)[0]}`);
 
+  console.log("PROBE " + sh(`run-as ${pkg} sh -c 'cat $(find . -name "hop*.log")' | grep path::open | grep -oE 'path_id=.*'`).replaceAll("\n", " | "));
   // An installed app goes over as its installer. Choosing it comes last here:
   // the code is given first, and what is picked then leaves right away.
   await p.getByRole("button", { name: "Use a Hop code" }).click();
