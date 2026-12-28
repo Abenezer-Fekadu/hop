@@ -72,6 +72,8 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // Halves the download. The phone unpacks the engine once, while installing.
+    packaging.jniLibs.useLegacyPackaging = true
 }
 
 kotlin {

@@ -38,6 +38,25 @@ if echo n | send --text "secret plans" >"$work/send2.txt" 2>&1; then fail "a ref
 grep -q "secret plans" "$work/receive.txt" && fail "content was sent without confirmation"
 echo "ok  nothing is sent when the numbers don't match"
 
+# A router that keeps multicast and broadcast from its Wi-Fi devices, and a
+# firewall on the receiver that lets in nothing it didn't ask for.
+for n in $a $b; do
+  ip netns exec $n iptables -A INPUT -d 224.0.0.0/4 -j DROP
+  ip netns exec $n iptables -A INPUT -d 10.77.0.255 -j DROP
+  ip netns exec $n ip6tables -A INPUT -p udp -d ff00::/8 -j DROP
+done
+send --yes --text "past the router" >"$work/send6.txt" 2>&1 || fail "discovery without multicast"
+grep -q "past the router" "$work/receive.txt" || fail "text without multicast"
+echo "ok  found where the router filters multicast"
+ip netns exec $b iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ip netns exec $b iptables -P INPUT DROP
+ip netns exec $b ip6tables -P INPUT DROP
+sleep 12 # Until the receiver has asked around again.
+send --yes --text "past the firewall" >"$work/send7.txt" 2>&1 || fail "reaching a device behind a firewall"
+grep -q "past the firewall" "$work/receive.txt" || fail "text through a firewall"
+echo "ok  found and reached behind a firewall as well"
+for n in $a $b; do for t in iptables ip6tables; do ip netns exec $n $t -P INPUT ACCEPT; ip netns exec $n $t -F INPUT; done; done
+
 # Move both devices to another network: discovery has to follow.
 ip -n $a addr del 10.77.0.1/24 dev eth0; ip -n $b addr del 10.77.0.2/24 dev eth0
 ip -n $a addr add 10.78.0.1/24 dev eth0; ip -n $b addr add 10.78.0.2/24 dev eth0
@@ -57,7 +76,10 @@ echo "ok  1 GB, no link limit: $(grep Done "$work/send3.txt")"
 for i in 1 2 3; do cat "$work/big.bin"; done >"$work/bigger.bin"
 send --yes "$work/bigger.bin" >"$work/send4.txt" 2>&1 &
 sender=$!
-until [ "$(du -sm "$work/in/.hop-partial" 2>/dev/null | cut -f1)" -gt 300 ] 2>/dev/null; do sleep 0.05; done
+until [ "$(du -sm "$work/in/.hop-partial" 2>/dev/null | cut -f1)" -gt 300 ] 2>/dev/null; do
+  kill -0 $sender 2>/dev/null || fail "3 GB transfer ended too early"
+  sleep 0.05
+done
 ip -n $a link set eth0 down; sleep 25; ip -n $a link set eth0 up; ip -n $a route replace default dev eth0
 wait $sender || fail "recovery after a dead link"
 grep -q reconnecting "$work/send4.txt" || fail "the link was meant to drop"

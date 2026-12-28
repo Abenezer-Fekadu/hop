@@ -61,10 +61,10 @@
 
   <section>
     <h2>Appearance</h2>
-    <Segments label="Brightness" options={[["system", "Automatic"], ["light", "Light"], ["dark", "Dark"]]} value={theme.mode} onchange={(mode) => theme.set({ mode })} />
+    <Segments label="Brightness" options={[["system", "Automatic"], ["light", "Light"], ["dark", "Dark"]]} value={theme.mode} onchange={(mode) => { theme.set({ mode }); void hop.change({ mode }); }} />
     <div class="colours" role="group" aria-label="Color">
       {#each accents as a (a)}
-        <button class={["colour", a]} aria-pressed={theme.accent === a} onclick={() => theme.set({ accent: a })}><i></i>{a}</button>
+        <button class={["colour", a]} aria-pressed={theme.accent === a} onclick={() => { theme.set({ accent: a }); void hop.change({ accent: a }); }}><i></i>{a}</button>
       {/each}
     </div>
   </section>
@@ -118,7 +118,8 @@
   .line > span { flex: 1; min-width: 0; }
   small { display: block; font-size: 0.875rem; overflow-wrap: anywhere; }
   ul { list-style: none; margin: 0; padding: 0; }
-  .colours { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .colours { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 560px) { .colours { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); } }
   .colour { display: grid; justify-items: center; gap: 6px; padding: 12px 4px 10px; text-transform: capitalize; }
   .colour[aria-pressed="true"] { border-color: var(--go); background: var(--tint); }
   i { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg, var(--a) 50%, var(--b) 50%); }
@@ -126,4 +127,10 @@
   .ocean { --a: #14629c; --b: #6dbbf0; }
   .plum { --a: #8a3a8c; --b: #e39ee5; }
   .clay { --a: #a8481c; --b: #f5a274; }
+  .teal { --a: #0b6e75; --b: #5fd3dc; }
+  .indigo { --a: #4a4fc4; --b: #a9adff; }
+  .rose { --a: #b32d5b; --b: #ff9dbb; }
+  .cherry { --a: #b3261e; --b: #ff9f97; }
+  .amber { --a: #855800; --b: #f0c04a; }
+  .graphite { --a: #46505a; --b: #c2ccd6; }
 </style>

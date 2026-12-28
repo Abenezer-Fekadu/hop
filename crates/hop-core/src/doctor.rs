@@ -166,8 +166,8 @@ fn discovery(node: &Node, multicast: std::io::Result<()>) -> Check {
     if let Err(e) = multicast {
         return check(
             NAME,
-            Status::Fail,
-            format!("Multicast is blocked on this device: {e}"),
+            Status::Warn,
+            format!("Multicast is blocked on this device, so finding others can take longer: {e}"),
             FIX,
         );
     }
@@ -182,7 +182,7 @@ fn discovery(node: &Node, multicast: std::io::Result<()>) -> Check {
             NAME,
             Status::Warn,
             "Discovery works here, but no other device has been found",
-            "Open Hop on the other device and join the same Wi-Fi. Guest and office networks often block this; use a Hop code there.",
+            "Open Hop on the other device, join the same Wi-Fi and turn off any VPN. Guest and office networks often keep devices apart; use a Hop code there.",
         ),
         (1, _) => check(NAME, Status::Ok, "1 device found", ""),
         (n, _) => check(NAME, Status::Ok, format!("{n} devices found"), ""),

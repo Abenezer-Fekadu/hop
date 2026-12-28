@@ -87,6 +87,8 @@ Known gaps, to close before a public release:
 - `HOP_LOG=hop_core=trace,iroh=debug`: detailed logs.
 - Error codes such as `HOP-NET-1` are stable, so they can be searched and documented.
 
+Nearby devices are found in two ways at once: mDNS, and asking every address of the local network on UDP port 47653. The second works where routers filter multicast or a firewall blocks it.
+
 When the usual way fails, in order: nearby list, Hop code, phone hotspot, internet relay, and later the browser guest mode.
 
 ## Phases

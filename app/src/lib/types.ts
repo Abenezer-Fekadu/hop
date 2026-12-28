@@ -23,6 +23,7 @@ export type Decision = "accept" | "accept_and_trust" | "decline";
 export interface Settings {
   device_name: string; download_dir: string; discoverable: boolean; internet: boolean;
   auto_accept_trusted: boolean; background: boolean; auto_update: boolean; keep_history: boolean;
+  mode: string; accent: string;
 }
 export interface Snapshot {
   settings: Settings; nearby: Device[]; known: Known[]; history: HistoryRecord[];

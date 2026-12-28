@@ -3,6 +3,7 @@
 //! Every front end (desktop, mobile, CLI) drives the same [`Node`] and listens
 //! to the same stream of [`Event`]s. No UI code belongs in this crate.
 
+mod beacon;
 mod discovery;
 pub mod doctor;
 mod error;

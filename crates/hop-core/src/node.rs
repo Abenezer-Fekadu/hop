@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    net::SocketAddr,
+    net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -9,6 +9,7 @@ use std::{
 use futures_util::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, TransportAddr, Watcher,
+    address_lookup::{EndpointInfo, MemoryLookup},
     endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
 };
 use iroh_mdns_address_lookup::DiscoveryEvent;
@@ -20,6 +21,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    beacon::{self, Beacon, Heard},
     discovery::{self, NamedMdns},
     error::{HopError, Result},
     protocol::{self as proto, Hello, Item, Notice, Offer, Reply, Reveal, close},
@@ -241,6 +243,12 @@ struct Inner {
     store: Store,
     endpoint: Endpoint,
     mdns: Option<NamedMdns>,
+    beacon: Option<Beacon>,
+    /// Where the beacon heard other devices.
+    heard: MemoryLookup,
+    /// Makes the beacon ask around again right away.
+    kick: tokio::sync::Notify,
+    closing: CancellationToken,
     /// Counts network changes, so discovery can follow along.
     generation: tokio::sync::watch::Sender<u64>,
     opener: Option<Opener>,
@@ -250,7 +258,7 @@ struct Inner {
     history: Mutex<Vec<Record>>,
     /// Started transfers, on their way to becoming history.
     running: Mutex<HashMap<TransferId, Record>>,
-    nearby: Mutex<HashMap<EndpointId, (String, String)>>,
+    nearby: Mutex<HashMap<EndpointId, Seen>>,
     events: broadcast::Sender<Event>,
     pending: Mutex<HashMap<TransferId, oneshot::Sender<Decision>>>,
     active: Mutex<HashMap<TransferId, Arc<Control>>>,
@@ -259,6 +267,14 @@ struct Inner {
 }
 
 /// A running Hop device. Cheap to clone.
+/// A device on this network, found in either of two ways or both.
+struct Seen {
+    /// Platform and name.
+    label: (String, String),
+    mdns: bool,
+    beacon: Option<Instant>,
+}
+
 #[derive(Clone)]
 pub struct Node(Arc<Inner>);
 
@@ -320,12 +336,39 @@ impl Node {
         } else {
             None
         };
+        let heard = MemoryLookup::with_provenance("beacon");
+        let port = endpoint
+            .bound_sockets()
+            .iter()
+            .find(|a| a.is_ipv4())
+            .map(SocketAddr::port);
+        let beacon = match port {
+            Some(port) if config.network == Network::Normal => {
+                if let Ok(services) = endpoint.address_lookup() {
+                    services.add(heard.clone());
+                }
+                let me = beacon::Who {
+                    id: endpoint.id(),
+                    port,
+                    platform: std::env::consts::OS.into(),
+                    name: discovery::short(&settings.device_name).into(),
+                };
+                Beacon::open(me, settings.discoverable)
+                    .inspect_err(|e| tracing::warn!("asking around is off: {e}"))
+                    .ok()
+            }
+            _ => None,
+        };
 
         let node = Self(Arc::new(Inner {
             data_dir: config.data_dir,
             store,
             endpoint,
             mdns,
+            beacon,
+            heard,
+            kick: tokio::sync::Notify::new(),
+            closing: CancellationToken::new(),
             generation: tokio::sync::watch::channel(0).0,
             opener: config.opener,
             network: config.network,
@@ -342,6 +385,7 @@ impl Node {
         }));
         tokio::spawn(node.clone().accept_loop());
         tokio::spawn(node.clone().discovery_loop());
+        tokio::spawn(node.clone().beacon_loop());
         tokio::spawn(node.clone().network_loop());
         let downloads = node.settings().download_dir;
         tokio::task::spawn_blocking(move || clean_partials(&downloads));
@@ -362,7 +406,7 @@ impl Node {
     }
 
     pub(crate) fn discovery_running(&self) -> bool {
-        self.0.mdns.is_some()
+        self.0.mdns.is_some() || self.0.beacon.is_some()
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
@@ -487,7 +531,8 @@ impl Node {
             .lock()
             .unwrap()
             .iter()
-            .map(|(id, (platform, name))| {
+            .map(|(id, seen)| {
+                let (platform, name) = &seen.label;
                 let known = self.find_known(*id);
                 Device {
                     id: id.to_string(),
@@ -585,9 +630,11 @@ impl Node {
     /// code can't notice by itself.
     pub async fn network_changed(&self) {
         self.0.endpoint.network_change().await;
+        self.0.kick.notify_one();
     }
 
     pub async fn shutdown(&self) {
+        self.0.closing.cancel();
         self.0.endpoint.close().await;
     }
 
@@ -780,6 +827,7 @@ impl Node {
         manifest: &Arc<transfer::Manifest>,
         control: &Control,
     ) -> Result<Outcome> {
+        let knocking = self.knock(addr);
         let connect = timeout(
             CONNECT_TIMEOUT,
             self.0.endpoint.connect(addr.clone(), proto::ALPN),
@@ -790,6 +838,7 @@ impl Node {
                 .map_err(|e| HopError::Unreachable(format!("{e:#}")))?,
             _ = control.cancel.cancelled() => return Err(HopError::Cancelled),
         };
+        drop(knocking);
         let work = self.send_on(
             id,
             &conn,
@@ -1305,7 +1354,6 @@ impl Node {
 
     /// Reopens discovery whenever this device joins or leaves a network.
     async fn network_loop(self) {
-        let Some(mdns) = &self.0.mdns else { return };
         let mut addresses = self.0.endpoint.watch_addr();
         let mut known = local_ips();
         while addresses.updated().await.is_ok() {
@@ -1316,6 +1364,8 @@ impl Node {
                 continue;
             }
             known = now;
+            self.0.kick.notify_one();
+            let Some(mdns) = &self.0.mdns else { continue };
             match mdns.restart() {
                 Ok(()) => {
                     tracing::info!("network changed, discovery restarted");
@@ -1339,6 +1389,7 @@ impl Node {
                     events = mdns.current().subscribe().await;
                     self.0.nearby.lock().unwrap().clear();
                     self.emit(Event::Nearby { devices: vec![] });
+                    self.0.kick.notify_one();
                     continue;
                 }
                 event = events.next() => match event {
@@ -1352,14 +1403,30 @@ impl Node {
                     DiscoveryEvent::Discovered { endpoint_info, .. } => {
                         let id = endpoint_info.endpoint_id;
                         let label = discovery::parse_label(endpoint_info.user_data());
-                        if id == self.0.endpoint.id()
-                            || nearby.insert(id, label.clone()).as_ref() == Some(&label)
+                        if id == self.0.endpoint.id() {
+                            continue;
+                        }
+                        let beacon = nearby.get(&id).and_then(|s| s.beacon);
+                        let seen = Seen {
+                            label: label.clone(),
+                            mdns: true,
+                            beacon,
+                        };
+                        if nearby
+                            .insert(id, seen)
+                            .is_some_and(|old| old.label == label)
                         {
                             continue;
                         }
                     }
                     DiscoveryEvent::Expired { endpoint_id } => {
-                        nearby.remove(&endpoint_id);
+                        match nearby.get_mut(&endpoint_id) {
+                            Some(seen) if seen.beacon.is_some() => {
+                                seen.mdns = false;
+                                continue;
+                            }
+                            _ => nearby.remove(&endpoint_id),
+                        };
                     }
                     _ => continue,
                 }
@@ -1368,6 +1435,114 @@ impl Node {
                 devices: self.nearby(),
             });
         }
+    }
+}
+
+/// The second way of finding devices, see [`beacon`].
+impl Node {
+    async fn beacon_loop(self) {
+        let Some(beacon) = &self.0.beacon else { return };
+        let last_knock = Mutex::new(None::<Instant>);
+        let ask = beacon.run(&self.0.kick, |heard| match heard {
+            Heard::Device(who, ip) => self.beacon_heard(who, ip),
+            Heard::Knock(who, ip) => {
+                // Answering costs a connection attempt, so not without limit.
+                let mut last = last_knock.lock().unwrap();
+                if last.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+                    *last = Some(Instant::now());
+                    tokio::spawn(self.clone().open_to(who, ip));
+                }
+            }
+        });
+        let forget = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                self.beacon_expire();
+            }
+        };
+        tokio::select! {
+            () = ask => {}
+            () = forget => {}
+            () = self.0.closing.cancelled() => {}
+        }
+    }
+
+    fn beacon_heard(&self, who: beacon::Who, ip: Ipv4Addr) {
+        let addr = EndpointAddr::new(who.id).with_ip_addr((ip, who.port).into());
+        self.0.heard.set_endpoint_info(EndpointInfo::from(addr));
+        let label = (clean_platform(&who.platform), proto::clean_name(&who.name));
+        let changed = {
+            let mut nearby = self.0.nearby.lock().unwrap();
+            let mdns = nearby.get(&who.id).is_some_and(|s| s.mdns);
+            let seen = Seen {
+                label: label.clone(),
+                mdns,
+                beacon: Some(Instant::now()),
+            };
+            nearby
+                .insert(who.id, seen)
+                .is_none_or(|old| old.label != label)
+        };
+        if changed {
+            self.emit(Event::Nearby {
+                devices: self.nearby(),
+            });
+        }
+    }
+
+    fn beacon_expire(&self) {
+        let gone = {
+            let mut nearby = self.0.nearby.lock().unwrap();
+            let before = nearby.len();
+            nearby.retain(|id, seen| {
+                if seen.beacon.is_some_and(|t| t.elapsed() > beacon::GONE) {
+                    seen.beacon = None;
+                    self.0.heard.remove_endpoint_info(*id);
+                }
+                seen.mdns || seen.beacon.is_some()
+            });
+            nearby.len() < before
+        };
+        if gone {
+            self.emit(Event::Nearby {
+                devices: self.nearby(),
+            });
+        }
+    }
+
+    /// A firewall lets in replies to what its own computer sent. Trying to
+    /// connect back sends something, and the attempt itself is refused.
+    async fn open_to(self, who: beacon::Who, ip: Ipv4Addr) {
+        let addr = EndpointAddr::new(who.id).with_ip_addr((ip, who.port).into());
+        let attempt = self.0.endpoint.connect(addr, b"hop/knock");
+        timeout(Duration::from_secs(2), attempt).await.ok();
+    }
+
+    /// Asks the device at `addr` for that, until the result is dropped.
+    fn knock(&self, addr: &EndpointAddr) -> Option<AbortOnDrop> {
+        let beacon = self.0.beacon.clone()?;
+        let heard = self.0.heard.get_endpoint_info(addr.id);
+        let mut ips: Vec<Ipv4Addr> = heard
+            .iter()
+            .flat_map(|i| i.ip_addrs())
+            .chain(addr.ip_addrs())
+            .filter_map(|a| match a.ip() {
+                std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_link_local() => Some(ip),
+                _ => None,
+            })
+            .collect();
+        ips.sort();
+        ips.dedup();
+        ips.truncate(8);
+        Some(AbortOnDrop(tokio::spawn(async move {
+            // Most connections are through before the first one.
+            for wait in [250, 400, 1000, 2000, 4000] {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                for ip in &ips {
+                    beacon.knock(*ip).await;
+                }
+            }
+        })))
     }
 }
 

@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { theme } from "./theme.svelte";
 import type { Decision, Device, Failure, HistoryRecord, HopEvent, Known, Outgoing, PathInfo, Peer, PickKind, Settings, Summary } from "./types";
 
 export interface Transfer {
@@ -70,10 +71,19 @@ class Hop {
     await api.listen((e) => this.on(e));
     await api.onDrop((a) => (this.dragging = a), (paths) => this.add(paths.map((path) => ({ kind: "path", path }))));
     await this.refresh();
+    const unsaved = this.settings && theme.restore(this.settings);
+    if (unsaved) void this.change(unsaved);
     await api.onShared((items) => this.add(items), (e) => this.show(e));
-    const look = () => this.settings?.auto_update && this.checkUpdate().catch(() => {});
-    void look();
+    let looked = 0;
+    const look = () => {
+      if (!this.settings?.auto_update || Date.now() - looked < 3600 * 1000) return;
+      looked = Date.now();
+      // Without a connection, it tries again on the next occasion.
+      this.checkUpdate().catch(() => (looked = 0));
+    };
+    look();
     setInterval(look, 6 * 3600 * 1000);
+    document.addEventListener("visibilitychange", () => document.hidden || look());
   }
 
   async refresh() {

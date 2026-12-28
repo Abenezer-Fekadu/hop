@@ -11,7 +11,7 @@ From the [latest release](https://github.com/Abenezer-Fekadu/hop/releases/latest
 | System | File |
 |---|---|
 | Windows | `Hop-windows-setup.exe` |
-| Linux | `Hop-linux.deb` (Debian, Ubuntu) or `Hop-linux.AppImage` |
+| Linux | `Hop-linux.deb` (Debian, Ubuntu) or `Hop-linux.AppImage` (all others, such as Arch and Manjaro) |
 | Android 8 or newer | `Hop-android.apk` |
 
 Installed copies find new versions themselves and ask before installing. There is no macOS release yet, so build it from source.

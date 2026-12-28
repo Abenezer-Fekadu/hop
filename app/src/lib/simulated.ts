@@ -19,7 +19,7 @@ let history: Snapshot["history"] = [
   { id: "h3", at: now - 2 * day, sending: true, peer: devices[2]!, summary: summary({ files: 212, folders: 1, bytes: 1.9e9, names: ["Lalibela trip"], types: { jpg: 212 } }), paths: [], seconds: 9, problem: "The connection dropped", pinned: false },
 ];
 const settings: Settings = {
-  device_name: "This laptop", download_dir: "/home/me/Downloads", discoverable: true, internet: true,
+  device_name: "This laptop", download_dir: "/home/me/Downloads", discoverable: true, internet: true, mode: "", accent: "",
   auto_accept_trusted: false, background: false, auto_update: true, keep_history: true,
 };
 

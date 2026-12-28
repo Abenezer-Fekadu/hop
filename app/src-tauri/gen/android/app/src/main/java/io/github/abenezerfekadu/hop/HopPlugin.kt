@@ -65,6 +65,7 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
   private var shared: Intent? = null
   private var visible = false
   private var askedToNotify = false
+  private var afterSettings: (() -> Unit)? = null
 
   override fun load(webView: WebView) {
     outbox.deleteRecursively()
@@ -89,6 +90,7 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     multicast.acquire()
     Notices.clearAttention(activity)
     tell("network")
+    afterSettings?.also { afterSettings = null }?.invoke()
   }
 
   override fun onPause(activity: AppCompatActivity) {
@@ -528,7 +530,12 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
       activity.startActivity(
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
       )
-      return invoke.reject(notAllowed)
+      // Goes on by itself when the user comes back.
+      afterSettings = {
+        if (activity.packageManager.canRequestPackageInstalls()) installing(invoke, notAllowed, start)
+        else invoke.reject(notAllowed)
+      }
+      return
     }
     var answered = false
     Updates.onResult = { problem ->

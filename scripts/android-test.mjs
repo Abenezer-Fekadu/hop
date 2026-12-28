@@ -144,6 +144,10 @@ async function main() {
 
   const receiver = start("laptop", "receive", "--yes", "--into", join(work, "in"));
   const laptop = await until("the laptop's code", 30, () => receiver.out.match(/hop1\S+/)?.[0]);
+  // The emulator's network has no multicast, like many home routers.
+  await p.getByRole("button", { name: /Test laptop/ }).waitFor({ timeout: 90_000 });
+  shot("2-found");
+  ok("found the laptop by itself");
   await p.getByRole("button", { name: "Use a Hop code" }).click();
   await p.getByLabel("Or paste it").fill(laptop);
   await sleep(500);
@@ -269,17 +273,25 @@ async function main() {
     platforms: { android: { url: "http://10.0.2.2:8787/new.apk", signature: readFileSync(`${newApk}.sig`, "utf8") } },
   });
   const server = createServer((q, r) => r.end(q.url === "/latest.json" ? manifest : readFileSync(newApk))).listen(8787);
-  sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
+  // The look is Hop's own setting, not something the page keeps.
+  await p.evaluate(() => localStorage.clear());
   sh(`am force-stop ${pkg}`);
   await sleep(3000);
   front();
   await sleep(3000);
   p = await page();
+  await p.locator(':root[data-accent="ocean"][data-shade="dark"]').waitFor();
+  ok("the theme is still there after a restart");
   await p.getByRole("button", { name: "an update is ready" }).click({ timeout: 120_000 });
   await p.getByRole("button", { name: "Install", exact: true }).waitFor();
   await sleep(500);
   shot("7-update");
   await p.getByRole("button", { name: "Install", exact: true }).click();
+  // The first time, Android wants permission. Hop goes on when that's given.
+  await until("the question about installing apps", 20, () => /ManageExternalSources|ManageAppExternalSources/.test(sh("dumpsys activity activities | grep -i resumedactivity")));
+  shot("7-permission");
+  sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
+  sh("input keyevent BACK");
   await until("the new version", 90, () => {
     if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
     // The first time, Android asks. Press its button like a person would.

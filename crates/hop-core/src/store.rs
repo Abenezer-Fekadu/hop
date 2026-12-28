@@ -30,6 +30,10 @@ pub struct Settings {
     pub auto_update: bool,
     /// Remember finished transfers. Texts are never written down.
     pub keep_history: bool,
+    /// Light, dark or following the system, and the colour. The page knows the
+    /// choices; empty until one is made.
+    pub mode: String,
+    pub accent: String,
 }
 
 impl Settings {
@@ -52,6 +56,8 @@ impl Default for Settings {
             background: false,
             auto_update: true,
             keep_history: true,
+            mode: String::new(),
+            accent: String::new(),
         }
     }
 }

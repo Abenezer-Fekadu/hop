@@ -17,6 +17,9 @@ const MANIFEST: &str = match option_env!("HOP_UPDATE_URL") {
     None => "https://github.com/Abenezer-Fekadu/hop/releases/latest/download/latest.json",
 };
 
+#[cfg(desktop)]
+const DOWNLOADS: &str = "https://github.com/Abenezer-Fekadu/hop/releases/latest";
+
 #[derive(Default)]
 pub struct Updates(Mutex<Option<platform::Found>>);
 
@@ -62,11 +65,6 @@ pub async fn install_update(app: AppHandle, updates: State<'_, Updates>) -> Repl
     }
     let slot = updates.0.lock().await;
     let found = slot.as_ref().ok_or_else(|| failed("nothing to install"))?;
-    if let Ok(node) = &*app.state::<Engine>().0.read().await
-        && cfg!(desktop)
-    {
-        node.shutdown().await;
-    }
     found.install(&app).await?;
     Ok(())
 }
@@ -95,6 +93,26 @@ mod platform {
         }))
     }
 
+    /// The .deb needs Debian's installer, which other systems lack even when
+    /// the package was converted for them.
+    fn can_replace_itself() -> bool {
+        use tauri::utils::{config::BundleType, platform::bundle_type};
+        if !cfg!(target_os = "linux") {
+            return true;
+        }
+        match bundle_type() {
+            Some(BundleType::AppImage) => std::env::var_os("APPIMAGE").is_some(),
+            Some(BundleType::Deb) => std::path::Path::new("/usr/bin/dpkg").exists(),
+            _ => false,
+        }
+    }
+
+    fn by_hand(app: &AppHandle) -> HopError {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(DOWNLOADS, None::<&str>).ok();
+        HopError::UpdateByHand
+    }
+
     impl Found {
         pub fn version(&self) -> String {
             self.update.version.clone()
@@ -120,8 +138,27 @@ mod platform {
                 .ready
                 .as_ref()
                 .ok_or_else(|| failed("not downloaded"))?;
-            self.update.install(bytes).map_err(failed)?;
-            app.restart()
+            if !can_replace_itself() {
+                return Err(by_hand(app));
+            }
+            // Tell the other devices goodbye before this process is replaced.
+            let engine = app.state::<Engine>();
+            let mut slot = engine.0.write().await;
+            if let Ok(node) = &*slot {
+                node.shutdown().await;
+            }
+            match self.update.install(bytes) {
+                Ok(()) => app.restart(),
+                Err(e) => {
+                    tracing::warn!("installing the update failed: {e}");
+                    *slot = crate::start(app).await;
+                    Err(if cfg!(target_os = "linux") {
+                        by_hand(app)
+                    } else {
+                        failed(e)
+                    })
+                }
+            }
         }
     }
 }

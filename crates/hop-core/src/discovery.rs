@@ -93,11 +93,15 @@ impl AddressLookup for NamedMdns {
 
 /// `platform|name`, kept within the size limit for a discovery record.
 pub fn label(platform: &str, name: &str) -> Option<UserData> {
+    UserData::try_from(format!("{platform}|{}", short(name))).ok()
+}
+
+pub fn short(name: &str) -> &str {
     let mut end = name.len().min(120);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
-    UserData::try_from(format!("{platform}|{}", &name[..end])).ok()
+    &name[..end]
 }
 
 pub fn parse_label(data: Option<&UserData>) -> (String, String) {

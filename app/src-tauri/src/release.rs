@@ -69,6 +69,10 @@ pub fn fetch(
     to: &Path,
     progress: impl Fn(u64, u64),
 ) -> Result<(), Error> {
+    // Already here, for example when Android closed Hop to change a permission.
+    if fs::read(to).is_ok_and(|data| verify(&data, &release.signature, public_key).is_ok()) {
+        return Ok(());
+    }
     fs::remove_file(to).ok();
     let mut reply = agent().get(&release.url).call()?;
     let total = reply.body().content_length().unwrap_or(0);
@@ -161,6 +165,8 @@ mod tests {
         };
         get(FILE, KEY).unwrap();
         assert_eq!(fs::read(&to).unwrap(), FILE);
+        get(b"never asked for", KEY).expect("what is here and signed is used again");
+        fs::write(&to, b"cut off").unwrap();
         assert!(get(b"something else", KEY).is_err());
         assert!(!to.exists());
         assert!(get(FILE, PUBLIC_KEY).is_err(), "signed by someone else");
