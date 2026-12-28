@@ -76,4 +76,4 @@ CI also runs `scripts/android-test.mjs`, which drives the Android app on emulato
 
 ## Release it
 
-Set the same version in `Cargo.toml` and `app/package.json`, then push a tag such as `v0.2.0`. The Release workflow builds, signs and publishes every installer. It needs the `HOP_SIGNING` secret.
+Set the same version in `Cargo.toml` and `app/package.json`, then open **Actions > Release** on GitHub and choose **Run workflow**, or push a tag such as `v0.2.0`. It builds, signs and publishes every installer. It needs the `HOP_SIGNING` secret.

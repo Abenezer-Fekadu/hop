@@ -1,9 +1,11 @@
-# Push a tag such as v0.2.0 to build, sign and publish that version. Installed
+# Builds, signs and publishes the version in Cargo.toml. Start it with "Run
+# workflow" on the Actions page, or by pushing its tag, such as v0.2.0. Installed
 # copies then find it through latest.json. Needs the HOP_SIGNING secret.
 name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 defaults:
@@ -12,16 +14,26 @@ defaults:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: The tag, the version and the signing secret have to be right
+        id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           HOP_SIGNING: ${{ secrets.HOP_SIGNING }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $version"; exit 1; }
+          else
+            [ "$GITHUB_REF_NAME" = main ] || { echo "::error::Releases are made from main"; exit 1; }
+          fi
+          if gh release view "v$version" >/dev/null 2>&1; then echo "::error::v$version is already published. Raise the version first."; exit 1; fi
           [ "$(jq -r .version app/package.json)" = "$version" ] || { echo "::error::app/package.json has another version"; exit 1; }
           [ -n "$HOP_SIGNING" ] || { echo "::error::The HOP_SIGNING secret is missing"; exit 1; }
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
@@ -92,18 +104,20 @@ jobs:
         with: { name: "${{ matrix.name }}", path: out, if-no-files-found: error }
 
   publish:
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
       - name: Write the manifest installed copies read
         run: |
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          jq -n --arg v "${GITHUB_REF_NAME#v}" --arg b "$base" --arg d "$(date -u +%FT%TZ)" \
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          jq -n --arg v "${TAG#v}" --arg b "$base" --arg d "$(date -u +%FT%TZ)" \
             --rawfile deb out/Hop-linux.deb.sig --rawfile img out/Hop-linux.AppImage.sig \
             --rawfile win out/Hop-windows-setup.exe.sig --rawfile apk out/Hop-android.apk.sig '{
               version: $v, pub_date: $d, notes: "",
@@ -118,4 +132,4 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --title "Hop ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$TAG" out/* --target "$GITHUB_SHA" --title "Hop ${TAG#v}" --generate-notes
