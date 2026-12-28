@@ -23,14 +23,14 @@
         <div><strong>{describe(q.summary)}</strong>{#if q.summary.names.length}<p class="soft small names">{q.summary.names.join(", ")}</p>{/if}</div>
       </div>
     {/if}
-    {#if !q.peer.trusted}
+    {#if q.kind === "verify" || !q.peer.trusted}
       <p class="code" aria-label="Number {q.code}">{q.code}</p>
       <p>
         {#if q.kind === "offer"}Accept only if {q.peer.name} shows this number, or if you showed them your Hop code.
         {:else if q.sending}{q.peer.name} should show this same number. Nothing is sent until you confirm.
         {:else}Check that the sender sees this number. They continue from their device.{/if}
       </p>
-      {#if !passive}
+      {#if !passive && !q.peer.trusted}
         <label class="row"><input type="checkbox" bind:checked={trust} /> Trust this device from now on</label>
       {/if}
     {/if}

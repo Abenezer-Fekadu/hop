@@ -41,6 +41,8 @@ export function simulated(): Api {
     for (let i = 1; i <= 40; i++) {
       do await sleep(100); while (paused.has(id));
       if (stopped.has(id)) return;
+      const each = 40 / (s.files || 1);
+      if (!sending && i % each < 1) emit({ type: "arrived", id, paths: [`/home/me/Downloads/IMG_${2040 + Math.floor(i / each)}.jpg`] });
       emit({ type: "progress", id, moved: (s.bytes * i) / 40, total: s.bytes, bytes_per_sec: 84e6, path: { kind: "direct", rtt_ms: 3.1 } });
     }
     emit({ type: "finished", id, seconds: 4, texts: [], paths: sending ? [] : s.names.map((n) => `/home/me/Downloads/${n}`) });

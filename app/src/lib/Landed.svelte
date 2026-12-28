@@ -3,11 +3,13 @@
   import Icon from "./Icon.svelte";
   import { baseName, describe, isLink, summaryIcon } from "./kinds";
   import { hop, type Transfer } from "./state.svelte";
-  import { headline } from "./transfers";
+  import { headline, saved } from "./transfers";
 
   let { t }: { t: Transfer } = $props();
   let copied = $state("");
   const failed = $derived(t.phase === "failed");
+
+  const first = $derived(t.paths[0] ?? [...t.ready][0]);
 
   async function copy(text: string) {
     await navigator.clipboard.writeText(text);
@@ -22,6 +24,7 @@
     <h2 aria-live="polite">{headline(t)}</h2>
     {#if failed}
       <p class="soft small">{t.failure!.hint} {t.failure!.code}</p>
+      {#if saved(t)}<p class="soft small">{saved(t)}. They stay on this device.</p>{/if}
     {:else}
       <p class="soft small sum"><Icon name={summaryIcon(t.summary)} size={18} />{describe(t.summary)}</p>
       {#if t.paths[0]}<p class="soft small">{t.paths.slice(0, 3).map(baseName).join(", ")}{t.paths.length > 3 ? ` and ${t.paths.length - 3} more` : ""}</p>{/if}
@@ -30,7 +33,7 @@
       <div class="text"><p class={["select", { link: isLink(text) }]}>{text}</p><button onclick={() => copy(text)}>{copied === text ? "Copied" : "Copy"}</button></div>
     {/each}
     {#if failed && t.again}<button class="go" onclick={() => hop.again(t)}>Send again</button>{/if}
-    {#if t.paths[0]}<button class="go" onclick={() => hop.try(() => api.reveal(t.paths[0]!))}>{hop.openLabel(t.paths[0])}</button>{/if}
+    {#if first}<button class="go" onclick={() => hop.try(() => api.reveal(first))}>{hop.openLabel(first)}</button>{/if}
   </div>
   <button class="plain icon" onclick={() => hop.clear(t.id)} aria-label="Clear"><Icon name="close" size={20} /></button>
 </article>

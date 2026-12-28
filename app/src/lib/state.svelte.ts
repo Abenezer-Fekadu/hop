@@ -14,6 +14,8 @@ export interface Transfer {
   path: PathInfo | null;
   seconds: number;
   paths: string[];
+  /** Received files that can be opened while others are still coming. */
+  ready: Set<string>;
   texts: string[];
   failure: Failure | null;
   /** On hold by this device, or by the other one. */
@@ -229,7 +231,7 @@ class Hop {
     if (found) return found;
     this.transfers.unshift({
       id, peer, sending, summary: empty, phase: "waiting", moved: 0, total: 0,
-      speed: 0, path: null, seconds: 0, paths: [], texts: [], failure: null,
+      speed: 0, path: null, seconds: 0, paths: [], ready: new Set(), texts: [], failure: null,
       here: false, there: false, again: null,
     });
     return this.transfers[0]!;
@@ -261,6 +263,11 @@ class Hop {
         const t = this.transfer(e.id, null, true);
         if (t.phase === "done" || t.phase === "failed") break;
         Object.assign(t, { moved: e.moved, total: e.total, speed: e.bytes_per_sec, path: e.path ?? t.path, phase: "active" });
+        break;
+      }
+      case "arrived": {
+        const t = this.transfer(e.id, null, false);
+        t.ready = new Set([...t.ready, ...e.paths]);
         break;
       }
       case "paused":

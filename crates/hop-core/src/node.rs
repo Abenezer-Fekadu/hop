@@ -163,6 +163,12 @@ pub enum Event {
         bytes_per_sec: u64,
         path: Option<PathInfo>,
     },
+    /// These files are complete and in the download folder, while others are
+    /// still on their way. After a reconnect, earlier ones are named again.
+    Arrived {
+        id: TransferId,
+        paths: Vec<PathBuf>,
+    },
     Reconnecting {
         id: TransferId,
         attempt: u32,
@@ -742,12 +748,13 @@ impl Node {
         }
     }
 
-    fn hello(&self, value: [u8; 32]) -> Hello {
+    fn hello(&self, value: [u8; 32], compare: bool) -> Hello {
         Hello {
             version: proto::VERSION,
             name: self.settings().device_name,
             platform: std::env::consts::OS.into(),
             value,
+            compare,
         }
     }
 
@@ -869,12 +876,13 @@ impl Node {
         let (me, them) = (self.0.endpoint.id(), conn.remote_id());
         let (mut tx, mut rx) = conn.open_bi().await.map_err(lost)?;
         let nonce = proto::random();
-        proto::write_msg(&mut tx, &self.hello(proto::commitment(&nonce))).await?;
+        proto::write_msg(&mut tx, &self.hello(proto::commitment(&nonce), false)).await?;
         let hello: Hello = timeout(HANDSHAKE_TIMEOUT, proto::read_hello(&mut rx))
             .await
             .map_err(|_| HopError::ConnectionLost("handshake timed out".into()))??;
         check_version(hello.version)?;
-        let compare = !*verified && !self.is_trusted(them);
+        // One screen must never ask for a number that the other doesn't show.
+        let compare = !*verified && (hello.compare || !self.is_trusted(them));
         proto::write_msg(&mut tx, &Reveal { nonce, compare }).await?;
         let code = proto::short_code(me, them, &nonce, &hello.value);
         let peer = self.peer(them, &hello);
@@ -1043,7 +1051,7 @@ impl Node {
             ready.cancel();
             let hello: Hello = proto::read_hello(&mut rx).await?;
             let nonce = proto::random();
-            proto::write_msg(&mut tx, &self.hello(nonce)).await?;
+            proto::write_msg(&mut tx, &self.hello(nonce, !self.is_trusted(them))).await?;
             check_version(hello.version)?;
             let reveal: Reveal = proto::read_hello(&mut rx).await?;
             Ok((tx, rx, hello, nonce, reveal))
@@ -1185,24 +1193,30 @@ impl Node {
 
         let result = async {
             let has_files = items.iter().any(|i| !matches!(i, Item::Text { .. }));
-            let have = if has_files {
+            let moved = Arc::new(transfer::Moved::default());
+            let (shelf, have) = if has_files {
                 let (dir, items) = (dir.clone(), items.clone());
-                tokio::task::spawn_blocking(move || prepare(&dir, &items, total))
-                    .await
-                    .map_err(internal)??
+                let (shelf, have) = tokio::task::spawn_blocking(move || {
+                    let shelf = transfer::Shelf::open(&dir, items, &downloads)?;
+                    enough_space(&dir, shelf.have(), total).map(|have| (Arc::new(shelf), have))
+                })
+                .await
+                .map_err(internal)??;
+                moved.arrive(shelf.arrived());
+                (Some(shelf), have)
             } else {
-                vec![]
+                (None, vec![])
             };
             pause.there.send_replace(false);
             proto::write_msg(tx, &Reply::Accept { have }).await?;
 
-            let moved = Arc::new(transfer::Moved::default());
             let _ticker = self.watch(id, conn, moved.clone(), total);
             let mut paths = vec![];
-            if has_files {
+            if let Some(shelf) = shelf {
                 let ended = CancellationToken::new();
                 let files = async {
-                    let result = transfer::receive_files(conn, &items, &dir, moved, pause).await;
+                    let result = transfer::receive_files(conn, &shelf, moved.clone(), pause).await;
+                    self.arrived(id, &moved);
                     ended.cancel();
                     result
                 };
@@ -1219,9 +1233,10 @@ impl Node {
                     (result, ()) = async { tokio::join!(files, telling) } => result?,
                     () = listening => {}
                 }
-                let (dir, items) = (dir.clone(), items.clone());
+                let dir = dir.clone();
                 paths = tokio::task::spawn_blocking(move || {
-                    let placed = transfer::place(&dir, &items, &downloads)?;
+                    let placed = shelf.finish()?;
+                    drop(shelf); // Windows can't remove a folder with open files.
                     std::fs::remove_dir_all(&dir).ok();
                     Ok(placed)
                 })
@@ -1334,6 +1349,7 @@ impl Node {
             let mut speed = 0.0;
             loop {
                 tick.tick().await;
+                node.arrived(&id, &moved);
                 let now = (Instant::now(), moved.fresh());
                 let current = (now.1 - last.1) as f64 / (now.0 - last.0).as_secs_f64();
                 speed = if speed == 0.0 {
@@ -1351,6 +1367,25 @@ impl Node {
                 });
             }
         }))
+    }
+
+    /// Passes on which files are ready since the last time.
+    fn arrived(&self, id: &str, moved: &transfer::Moved) {
+        let paths = moved.take_arrived();
+        if paths.is_empty() {
+            return;
+        }
+        // If the rest never comes, the history still knows these.
+        if let Some(record) = self.0.running.lock().unwrap().get_mut(id) {
+            let new = paths.iter().filter(|p| !record.paths.contains(p)).take(20);
+            let new: Vec<_> = new.cloned().collect();
+            record.paths.extend(new);
+            record.paths.truncate(20);
+        }
+        self.emit(Event::Arrived {
+            id: id.into(),
+            paths,
+        });
     }
 
     /// Reopens discovery whenever this device joins or leaves a network.
@@ -1760,10 +1795,8 @@ fn summarise(items: &[Item]) -> ItemSummary {
     s
 }
 
-/// Makes the staging folder, checks space and finds what can be resumed.
-fn prepare(dir: &Path, items: &[Item], total: u64) -> Result<Vec<proto::Have>> {
-    std::fs::create_dir_all(dir).map_err(|e| HopError::file(dir, e))?;
-    let have = transfer::scan_partial(dir, items);
+/// Passes `have` on if the rest fits on the disk.
+fn enough_space(dir: &Path, have: Vec<proto::Have>, total: u64) -> Result<Vec<proto::Have>> {
     let kept: u64 = have.iter().map(|h| h.offset).sum();
     let needed = total.saturating_sub(kept);
     match fs4::available_space(dir) {

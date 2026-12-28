@@ -5,7 +5,7 @@
   import { bytes } from "./format";
   import { move } from "./motion";
   import type { Transfer } from "./state.svelte";
-  import { headline, onHold, pace, share } from "./transfers";
+  import { headline, onHold, pace, saved, share } from "./transfers";
 
   let { list }: { list: Transfer[] } = $props();
   const percent = (t: Transfer) => Math.floor(share(t) * 100);
@@ -25,7 +25,7 @@
           </svg>
           <DeviceIcon platform={t.peer?.platform ?? ""} size={26} />
         </span>
-        <span class="what"><h2>{headline(t)}</h2><span>{t.phase === "waiting" ? "" : `${percent(t)}%, `}{pace(t)}</span></span>
+        <span class="what"><h2>{headline(t)}</h2><span>{t.phase === "waiting" ? "" : `${percent(t)}%, `}{pace(t)}{saved(t) && `, ${saved(t)}`}</span></span>
         <Controls {t} />
       </li>
     {/each}

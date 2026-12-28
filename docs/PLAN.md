@@ -38,10 +38,10 @@ Rules that keep it healthy: no UI code in `hop-core`; the UI only receives event
 ## How a transfer works
 
 1. **Find.** Nearby devices announce themselves on the local network (mDNS). A Hop code or QR does the same job where that is blocked.
-2. **Verify.** Both screens show the same six digits. Until the sender confirms, not even file names are sent. Hop codes skip this for the sender, because the code contains the receiver's key.
+2. **Verify.** Both screens show the same six digits, unless each device trusts the other. Until the sender confirms, not even file names are sent. Hop codes skip this for the sender, because the code contains the receiver's key.
 3. **Offer.** The receiver sees names and size, then accepts or declines.
 4. **Move.** Up to eight files at once, each with its own stream. Disk and hashing run on separate threads from the network.
-5. **Check and place.** Every file's BLAKE3 hash must match before it leaves the staging folder. Existing files are never overwritten.
+5. **Check and place.** Every file's BLAKE3 hash must match before it leaves the staging folder. Each file moves to the download folder as soon as it is complete, and from 32 MB on files go one after another, so the first is usable early. A list of what arrived keeps a retry from sending or saving it twice. Existing files are never overwritten.
 6. **Recover.** If the connection drops, the sender reconnects and continues from the last matching byte.
 
 Either side can pause. The connection stays open while it waits, and only the side that paused can continue. Sending to several devices is one transfer for each, so one that declines doesn't hold up the others.

@@ -208,6 +208,57 @@ async fn trust_and_auto_accept() {
     b.offer().await;
 }
 
+/// Trust on one side only: the other still wants the number, so both show it.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_show_the_number_or_neither() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let text = || vec![Outgoing::Text { text: "x".into() }];
+    a.node.send(&b.node.ticket(), text()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::AcceptAndTrust);
+    b.finished().await;
+    a.finished().await;
+    let number = |e| match e {
+        Event::Verify {
+            id, code, sending, ..
+        } => Some((id, code, sending)),
+        Event::Offer { .. } => panic!("offered without the number"),
+        _ => None,
+    };
+
+    // Both ways between B, who trusts A, and A, who doesn't trust B yet.
+    let to_b = a.node.known()[0].id.to_string();
+    let to_a = b.node.known()[0].id.to_string();
+    let sent = a.node.send(&to_b, text()).unwrap();
+    let (id, code, sending) = a.until(number).await;
+    assert!(sending && id == sent);
+    assert_eq!(b.until(number).await.1, code);
+    a.node.respond(&id, Decision::Accept);
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    b.finished().await;
+    a.finished().await;
+
+    b.node.send(&to_a, text()).unwrap();
+    let (id, code, sending) = b.until(number).await;
+    assert!(sending);
+    assert_eq!(a.until(number).await.1, code);
+    b.node.respond(&id, Decision::Accept);
+    let id = a.offer().await;
+    a.node.respond(&id, Decision::AcceptAndTrust);
+    a.finished().await;
+    b.finished().await;
+
+    // Now that both trust each other, nobody is asked for it.
+    b.node.send(&to_a, text()).unwrap();
+    a.until(|e| match e {
+        Event::Verify { .. } => panic!("asked again"),
+        Event::Offer { .. } => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
 /// Interrupt a large transfer, then send it again: it must resume and match.
 #[tokio::test(flavor = "multi_thread")]
 async fn resumes_after_interruption() {
@@ -251,6 +302,70 @@ async fn resumes_after_interruption() {
     );
     a.finished().await;
     assert!(fs::read(b.downloads().join("big.bin")).unwrap() == data);
+}
+
+/// Complete files are usable while others are still coming, and a retry neither
+/// sends nor saves them twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_arrive_one_by_one() {
+    let (mut a, mut b) = (Dev::new("A").await, Dev::new("B").await);
+    let src = tempfile::tempdir().unwrap();
+    let trip = src.path().join("trip");
+    fs::create_dir(&trip).unwrap();
+    let first = noise(60_000_000);
+    let last = noise(250_000_000);
+    fs::write(src.path().join("a.bin"), &first).unwrap();
+    fs::write(src.path().join("empty.txt"), "").unwrap();
+    fs::write(trip.join("small.txt"), "small").unwrap();
+    fs::write(trip.join("z.bin"), &last).unwrap();
+    let all = || {
+        let names = ["a.bin", "empty.txt", "trip"];
+        names.map(|n| file(&src.path().join(n))).to_vec()
+    };
+    fs::write(b.downloads().join("a.bin"), "mine").unwrap();
+    fs::create_dir(b.downloads().join("trip")).unwrap();
+
+    let sent = a.node.send(&b.node.ticket(), all()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    let mut seen = vec![];
+    b.until(|e| {
+        match e {
+            Event::Arrived { paths, .. } => seen.extend(paths),
+            Event::Finished { .. } => panic!("finished before anything arrived"),
+            _ => {}
+        }
+        (seen.len() == 3).then_some(())
+    })
+    .await;
+    // The small ones and the first large one, while the last is on its way.
+    assert!(fs::read(b.downloads().join("a (2).bin")).unwrap() == first);
+    assert!(b.downloads().join("trip (2)/small.txt").exists());
+    a.node.cancel(&sent);
+    b.failed().await;
+    a.failed().await;
+    assert!(!b.downloads().join("trip (2)/z.bin").exists());
+
+    // One that was deleted in between comes again.
+    fs::remove_file(b.downloads().join("empty.txt")).unwrap();
+    a.node.send(&b.node.ticket(), all()).unwrap();
+    let id = b.offer().await;
+    b.node.respond(&id, Decision::Accept);
+    let (paths, _) = b.finished().await;
+    a.finished().await;
+    let at = |n: &str| b.downloads().join(n);
+    assert_eq!(paths, [at("a (2).bin"), at("empty.txt"), at("trip (2)")]);
+    assert!(fs::read(at("trip (2)/z.bin")).unwrap() == last);
+    let mut names: Vec<_> = fs::read_dir(b.downloads())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n != ".hop-partial")
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a (2).bin", "a.bin", "empty.txt", "trip", "trip (2)"]
+    );
 }
 
 /// Whoever cancels, the other side has to learn of it at once, not wait for a

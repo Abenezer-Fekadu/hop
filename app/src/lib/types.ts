@@ -37,6 +37,7 @@ export type HopEvent =
   | { type: "offer"; id: string; peer: Peer; code: string; summary: Summary }
   | { type: "started"; id: string; peer: Peer; sending: boolean; summary: Summary }
   | { type: "progress"; id: string; moved: number; total: number; bytes_per_sec: number; path: PathInfo | null }
+  | { type: "arrived"; id: string; paths: string[] }
   | { type: "reconnecting"; id: string; attempt: number }
   | { type: "paused"; id: string; here: boolean; there: boolean }
   | { type: "finished"; id: string; paths: string[]; texts: string[]; seconds: number }

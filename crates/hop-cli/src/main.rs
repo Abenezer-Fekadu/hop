@@ -366,7 +366,7 @@ async fn show(
                 }
                 println!("{message} [{code}]\n{hint}");
             }
-            Event::Nearby { .. } => {}
+            Event::Nearby { .. } | Event::Arrived { .. } => {}
         }
     }
 }

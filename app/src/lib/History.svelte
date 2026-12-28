@@ -62,7 +62,7 @@
                     {#if h.paths[0]}<br />{h.paths.length > 1 ? `${baseName(h.paths[0])} and others` : h.paths[0]}{/if}
                   </p>
                   <div class="row">
-                    {#if h.paths[0] && !(h.problem && !h.sending)}
+                    {#if h.paths[0]}
                       <button onclick={() => hop.try(() => api.reveal(h.paths[0]!))}>{hop.openLabel(h.paths[0])}</button>
                     {/if}
                     <button onclick={() => hop.edit(() => api.pin(h.id, !h.pinned))}><Icon name="pin" size={18} />{h.pinned ? "Unpin" : "Pin"}</button>

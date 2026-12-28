@@ -1,5 +1,6 @@
 <script lang="ts">
   import { prefersReducedMotion, Tween } from "svelte/motion";
+  import { api } from "./api";
   import Controls from "./Controls.svelte";
   import DeviceIcon from "./DeviceIcon.svelte";
   import { bytes } from "./format";
@@ -7,7 +8,7 @@
   import { icons } from "./icons";
   import { summaryIcon } from "./kinds";
   import { hop, type Transfer } from "./state.svelte";
-  import { headline, onHold, pace, share } from "./transfers";
+  import { headline, onHold, pace, saved, share } from "./transfers";
 
   let { t }: { t: Transfer } = $props();
   const at = Tween.of(() => share(t), { duration: () => (prefersReducedMotion.current ? 0 : 220) });
@@ -66,6 +67,12 @@
   <div class="foot">
     <span>{t.total ? `${bytes(t.moved)} of ${bytes(t.total)}` : ""}</span><span>{pace(t)}</span>
   </div>
+  {#if saved(t)}
+    <div class="saved">
+      <span><Icon name="check" size={18} />{saved(t)}</span>
+      <button onclick={() => hop.try(() => api.reveal([...t.ready].at(-1)!))}>{hop.platform === "android" ? "Open latest" : "Show in folder"}</button>
+    </div>
+  {/if}
   {#if t.path?.kind === "relay" && moving}
     <p class="relay"><Icon name="link" size={18} />Going through a relay, still encrypted. The same Wi-Fi would be faster.</p>
   {/if}
@@ -76,6 +83,9 @@
     color: #fff; border-radius: 28px; padding: 14px 14px 18px 22px; overflow: hidden; display: grid; gap: 4px;
     grid-template-columns: minmax(0, 1fr); background: radial-gradient(120% 130% at 50% 0%, var(--deep), var(--deeper));
   }
+  .saved { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-right: 8px; }
+  .saved span { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+  .saved button { background: rgb(255 255 255 / 0.11); color: #fff; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
   h2 { font-size: 1.125rem; overflow-wrap: anywhere; min-width: 0; }
   .scene { position: relative; width: 100%; max-width: 440px; margin: 0 auto; padding-right: 8px; box-sizing: content-box; max-width: min(440px, calc(100% - 8px)); }

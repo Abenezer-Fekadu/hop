@@ -7,16 +7,17 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::mpsc;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::{
     error::{HopError, Result},
@@ -28,6 +29,9 @@ use crate::{
 /// Files in flight at once. Helps folders of small files; large files are
 /// limited by the network and encryption, not by this.
 pub const PARALLEL: usize = 8;
+/// From this size on, files go one after another, so that the first one is
+/// ready to use early instead of all of them at the end.
+const LARGE: u64 = 32 * 1024 * 1024;
 const CHUNK: usize = 512 * 1024;
 /// Chunks buffered between disk and network per file.
 const QUEUE: usize = 4;
@@ -186,6 +190,8 @@ pub async fn send_files(
     pause: &Pause,
 ) -> Result<()> {
     let have: HashMap<u32, Have> = have.into_iter().map(|h| (h.index, h)).collect();
+    let one = Semaphore::new(1);
+    let one = &one;
     stream::iter(manifest.items.iter().enumerate())
         .filter_map(|(i, item)| async move {
             match item {
@@ -200,6 +206,10 @@ pub async fn send_files(
             let have = have.get(&index).cloned();
             let moved = moved.clone();
             async move {
+                let _turn = match size >= LARGE {
+                    true => one.acquire().await.ok(),
+                    false => None,
+                };
                 let mut s = conn
                     .open_uni()
                     .await
@@ -296,6 +306,8 @@ fn read_file(
 pub struct Moved {
     kept: AtomicU64,
     fresh: AtomicU64,
+    /// Files put into the download folder that nobody was told of yet.
+    arrived: Mutex<Vec<PathBuf>>,
 }
 
 impl Moved {
@@ -305,6 +317,12 @@ impl Moved {
     }
     fn add(&self, n: u64) {
         self.fresh.fetch_add(n, Relaxed);
+    }
+    pub fn arrive(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.arrived.lock().unwrap().extend(paths);
+    }
+    pub fn take_arrived(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.arrived.lock().unwrap())
     }
     /// What crossed the network this time, which is what speed is about.
     pub fn fresh(&self) -> u64 {
@@ -319,37 +337,14 @@ fn staged(dir: &Path, index: u32) -> PathBuf {
     dir.join(index.to_string())
 }
 
-/// Hashes what an earlier attempt left behind. Blocking.
-pub fn scan_partial(dir: &Path, items: &[Item]) -> Vec<Have> {
-    let mut out = vec![];
-    for (i, item) in items.iter().enumerate() {
-        let Item::File { size, .. } = item else {
-            continue;
-        };
-        let index = i as u32;
-        let Ok(file) = fs::File::open(staged(dir, index)) else {
-            continue;
-        };
-        let mut hasher = blake3::Hasher::new();
-        if std::io::copy(&mut file.take(*size), &mut hasher).is_ok() && hasher.count() > 0 {
-            out.push(Have {
-                index,
-                offset: hasher.count(),
-                hash: *hasher.finalize().as_bytes(),
-            });
-        }
-    }
-    out
-}
-
 pub async fn receive_files(
     conn: &Connection,
-    items: &[Item],
-    dir: &Path,
+    shelf: &Arc<Shelf>,
     moved: Arc<Moved>,
     pause: &Pause,
 ) -> Result<()> {
-    let sizes: HashMap<u32, u64> = items
+    let sizes: HashMap<u32, u64> = shelf
+        .items
         .iter()
         .enumerate()
         .filter_map(|(i, item)| match item {
@@ -358,7 +353,7 @@ pub async fn receive_files(
         })
         .collect();
     let count = sizes.len();
-    let waiting = Arc::new(std::sync::Mutex::new(sizes));
+    let waiting = Arc::new(Mutex::new(sizes));
     stream::iter(0..count)
         .map(Ok)
         .try_for_each_concurrent(PARALLEL, |_| {
@@ -368,7 +363,7 @@ pub async fn receive_files(
                     .accept_uni()
                     .await
                     .map_err(|e| HopError::ConnectionLost(e.to_string()))?;
-                receive_file(&mut r, &waiting, dir, moved, pause).await
+                receive_file(&mut r, &waiting, shelf, moved, pause).await
             }
         })
         .await
@@ -376,8 +371,8 @@ pub async fn receive_files(
 
 async fn receive_file(
     r: &mut RecvStream,
-    waiting: &std::sync::Mutex<HashMap<u32, u64>>,
-    dir: &Path,
+    waiting: &Mutex<HashMap<u32, u64>>,
+    shelf: &Arc<Shelf>,
     moved: Arc<Moved>,
     pause: &Pause,
 ) -> Result<()> {
@@ -395,7 +390,15 @@ async fn receive_file(
         .ok_or_else(|| HopError::Protocol(format!("unexpected file {index} at {start}")))?;
 
     moved.resume(start);
-    let path = staged(dir, index);
+    let mut expected = [0; 32];
+    if let Some(hash) = shelf.hash(index).filter(|_| start == size) {
+        r.read_exact(&mut expected).await.map_err(lost)?;
+        return match hash == expected {
+            true => Ok(()),
+            false => Err(HopError::Corrupt(format!("file {index} has changed"))),
+        };
+    }
+    let path = staged(&shelf.dir, index);
     let (tx, rx) = mpsc::channel::<Bytes>(QUEUE * 4);
     let writer = tokio::task::spawn_blocking(move || write_file(&path, start, rx));
     let mut left = size - start;
@@ -417,12 +420,16 @@ async fn receive_file(
     let hash = writer
         .await
         .map_err(|e| HopError::Protocol(e.to_string()))??;
-    let mut expected = [0; 32];
     r.read_exact(&mut expected).await.map_err(lost)?;
     if *hash.as_bytes() != expected {
-        fs::remove_file(staged(dir, index)).ok();
+        fs::remove_file(staged(&shelf.dir, index)).ok();
         return Err(HopError::Corrupt(format!("hash mismatch in file {index}")));
     }
+    let shelf = shelf.clone();
+    let placed = tokio::task::spawn_blocking(move || shelf.place(index, expected))
+        .await
+        .map_err(|e| HopError::Protocol(e.to_string()))??;
+    moved.arrive([placed]);
     Ok(())
 }
 
@@ -454,28 +461,194 @@ fn write_file(path: &Path, start: u64, mut rx: mpsc::Receiver<Bytes>) -> Result<
     Ok(hasher.finalize())
 }
 
-/// Moves verified files into place and returns the top-level results. Blocking.
-pub fn place(dir: &Path, items: &[Item], download_dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut placer = Placer::new(download_dir);
-    let mut out = vec![];
-    for (i, item) in items.iter().enumerate() {
-        let (raw, target) = match item {
-            Item::Dir { path } => (path, placer.dir(&safe_relative(path)?)),
-            Item::File { path, modified, .. } => {
-                let from = staged(dir, i as u32);
-                if let (Some(secs), Ok(f)) = (modified, fs::File::options().write(true).open(&from))
-                    && let Some(t) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(*secs))
-                {
-                    f.set_modified(t).ok();
+/// Puts each file into the download folder as soon as it is complete, and
+/// remembers which ones, so that continuing later doesn't fetch them again.
+pub struct Shelf {
+    /// Where unfinished files grow.
+    dir: PathBuf,
+    items: Arc<Vec<Item>>,
+    state: Mutex<Shelved>,
+}
+
+struct Shelved {
+    placer: Placer,
+    done: HashMap<u32, (PathBuf, [u8; 32])>,
+    journal: fs::File,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Line {
+    Folder {
+        name: PathBuf,
+        path: PathBuf,
+    },
+    File {
+        index: u32,
+        path: PathBuf,
+        hash: [u8; 32],
+        modified: Option<SystemTime>,
+    },
+}
+
+impl Shelf {
+    /// Continues from what an earlier attempt left in `dir`. Blocking.
+    pub fn open(dir: &Path, items: Arc<Vec<Item>>, downloads: &Path) -> Result<Self> {
+        let err = |e: std::io::Error| HopError::file(dir, e);
+        fs::create_dir_all(dir).map_err(err)?;
+        let journal = dir.join("arrived");
+        let mut placer = Placer::new(downloads);
+        let mut done = HashMap::new();
+        for line in fs::read_to_string(&journal).unwrap_or_default().lines() {
+            // The last line may be cut off.
+            match serde_json::from_str(line) {
+                Ok(Line::Folder { name, path }) => drop(placer.claimed.insert(name, path)),
+                Ok(Line::File {
+                    index,
+                    path,
+                    hash,
+                    modified,
+                }) => {
+                    // One that is gone or changed since is fetched again.
+                    let there = fs::metadata(&path)
+                        .ok()
+                        .filter(|m| m.is_file() && m.modified().ok() == modified);
+                    let size = match items.get(index as usize) {
+                        Some(Item::File { size, .. }) => Some(*size),
+                        _ => None,
+                    };
+                    if size.is_some() && there.map(|m| m.len()) == size {
+                        done.insert(index, (path, hash));
+                    } else {
+                        done.remove(&index);
+                    }
                 }
-                (path, placer.file(&from, &safe_relative(path)?))
+                Err(_) => {}
             }
-            Item::Text { .. } => continue,
+        }
+        let journal = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&journal)
+            .map_err(err)?;
+        let state = Mutex::new(Shelved {
+            placer,
+            done,
+            journal,
+        });
+        Ok(Self {
+            dir: dir.into(),
+            items,
+            state,
+        })
+    }
+
+    /// What needn't be sent again. Hashes unfinished files. Blocking.
+    pub fn have(&self) -> Vec<Have> {
+        let mut out = vec![];
+        for (i, item) in self.items.iter().enumerate() {
+            let Item::File { size, .. } = item else {
+                continue;
+            };
+            let index = i as u32;
+            if let Some(hash) = self.hash(index) {
+                out.push(Have {
+                    index,
+                    offset: *size,
+                    hash,
+                });
+                continue;
+            }
+            let Ok(file) = fs::File::open(staged(&self.dir, index)) else {
+                continue;
+            };
+            let mut hasher = blake3::Hasher::new();
+            if std::io::copy(&mut file.take(*size), &mut hasher).is_ok() && hasher.count() > 0 {
+                out.push(Have {
+                    index,
+                    offset: hasher.count(),
+                    hash: *hasher.finalize().as_bytes(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The files already in the download folder.
+    pub fn arrived(&self) -> Vec<PathBuf> {
+        let state = self.state.lock().unwrap();
+        state.done.values().map(|(path, _)| path.clone()).collect()
+    }
+
+    fn hash(&self, index: u32) -> Option<[u8; 32]> {
+        Some(self.state.lock().unwrap().done.get(&index)?.1)
+    }
+
+    /// Moves a verified file into place. Blocking.
+    fn place(&self, index: u32, hash: [u8; 32]) -> Result<PathBuf> {
+        let Item::File { path, modified, .. } = &self.items[index as usize] else {
+            return Err(HopError::Protocol(format!("{index} isn't a file")));
         };
-        let target = target.map_err(|e| HopError::file(raw, e))?;
-        if !raw.contains('/') {
-            out.push(target);
+        let from = staged(&self.dir, index);
+        if let (Some(secs), Ok(f)) = (modified, fs::File::options().write(true).open(&from))
+            && let Some(t) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(*secs))
+        {
+            f.set_modified(t).ok();
+        }
+        let rel = safe_relative(path)?;
+        let mut state = self.state.lock().unwrap();
+        let folders = state.placer.claimed.len();
+        let target = state
+            .placer
+            .file(&from, &rel)
+            .map_err(|e| HopError::file(path, e))?;
+        if state.placer.claimed.len() > folders
+            && let Some(name) = rel.iter().next().map(PathBuf::from)
+        {
+            let path = state.placer.claimed[&name].clone();
+            state.note(&Line::Folder { name, path });
+        }
+        let path = target.clone();
+        let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        state.note(&Line::File {
+            index,
+            path,
+            hash,
+            modified,
+        });
+        state.done.insert(index, (target.clone(), hash));
+        Ok(target)
+    }
+
+    /// Adds empty folders and returns the top-level results. Blocking.
+    pub fn finish(&self) -> Result<Vec<PathBuf>> {
+        let mut state = self.state.lock().unwrap();
+        let mut out = vec![];
+        for (i, item) in self.items.iter().enumerate() {
+            let (raw, target) = match item {
+                Item::Dir { path } => {
+                    let made = state.placer.dir(&safe_relative(path)?);
+                    (path, made.map_err(|e| HopError::file(path, e))?)
+                }
+                Item::File { path, .. } => match state.done.get(&(i as u32)) {
+                    Some((target, _)) => (path, target.clone()),
+                    None => return Err(HopError::Protocol(format!("file {i} never came"))),
+                },
+                Item::Text { .. } => continue,
+            };
+            if !raw.contains('/') {
+                out.push(target);
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl Shelved {
+    /// Without its line, a file would only be fetched once more than needed.
+    fn note(&mut self, line: &Line) {
+        if let Ok(mut text) = serde_json::to_vec(line) {
+            text.push(b'\n');
+            self.journal.write_all(&text).ok();
         }
     }
-    Ok(out)
 }

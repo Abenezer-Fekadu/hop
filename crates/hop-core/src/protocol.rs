@@ -31,12 +31,16 @@ pub struct Hello {
     pub platform: String,
     /// Sender: a commitment to its nonce. Receiver: the nonce itself.
     pub value: [u8; 32],
+    /// Receiver: its user doesn't trust the sender, so both should see the
+    /// number. Older versions don't say.
+    #[serde(default)]
+    pub compare: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Reveal {
     pub nonce: [u8; 32],
-    /// The sender's user has to compare numbers before anything is offered.
+    /// Both screens show the number, and the sender's user has to compare numbers before anything is offered.
     pub compare: bool,
 }
 

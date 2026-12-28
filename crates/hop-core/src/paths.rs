@@ -61,15 +61,16 @@ fn portable(part: &str) -> String {
 
 /// Moves finished files into the download folder without overwriting anything.
 /// Each top-level name is claimed once per transfer, so a folder stays together.
-pub struct Placer<'a> {
-    root: &'a Path,
-    claimed: HashMap<PathBuf, PathBuf>,
+pub struct Placer {
+    root: PathBuf,
+    /// Folders of this transfer, and what they are called here.
+    pub claimed: HashMap<PathBuf, PathBuf>,
 }
 
-impl<'a> Placer<'a> {
-    pub fn new(root: &'a Path) -> Self {
+impl Placer {
+    pub fn new(root: &Path) -> Self {
         Self {
-            root,
+            root: root.into(),
             claimed: HashMap::new(),
         }
     }

@@ -321,8 +321,9 @@ async fn notify(phone: &phone::Phone, event: &hop_core::Event) {
             let title = format!("{} wants to send you something", peer.name);
             phone.attention(&title, "Tap to accept or decline").await;
         }
-        Event::Finished { paths, .. } => {
-            phone.index(paths).await;
+        // In the gallery right away, not only when the last one is there.
+        Event::Arrived { paths, .. } => phone.index(paths).await,
+        Event::Finished { .. } => {
             phone
                 .attention("Transfer finished", "Tap to open Hop")
                 .await;
