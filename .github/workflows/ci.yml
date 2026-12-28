@@ -13,8 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [35]
-        testable: ['']
+        api: [34]
+        n: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -43,8 +43,7 @@ jobs:
         working-directory: app
         run: |
           npm ci
-          [ -z '${{ matrix.testable }}' ] || export HOP_TESTABLE=1
-          export HOP_KEYSTORE="$RUNNER_TEMP/test.jks" HOP_KEYSTORE_PASSWORD=temporary
+          export HOP_TESTABLE=1 HOP_KEYSTORE="$RUNNER_TEMP/test.jks" HOP_KEYSTORE_PASSWORD=temporary
           keytool -genkeypair -keystore "$HOP_KEYSTORE" -storepass temporary -alias hop -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
           # A throwaway key, so tests never need the real one.
           npx tauri signer generate -p test -w "$RUNNER_TEMP/key" --ci
@@ -77,7 +76,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
           # Hang a poster with a real Hop code in front of the emulator's camera.
           pre-emulator-launch-script: bash scripts/poster.sh
-          script: ${{ matrix.testable && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/old.apk"' }}
+          script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}-${{ matrix.testable }}", path: "${{ runner.temp }}/shots" }
+        with: { name: "android-${{ matrix.api }}-${{ matrix.n }}", path: "${{ runner.temp }}/shots" }

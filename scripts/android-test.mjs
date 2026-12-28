@@ -89,6 +89,19 @@ const home = () => sh("input keyevent HOME");
 const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
+/** Just after starting, the emulator can be too busy to open any app in time. */
+async function settled() {
+  const cpu = () => sh("head -1 /proc/stat").split(/\s+/).slice(1).map(Number);
+  const from = Date.now();
+  for (let calm = 0; calm < 3 && Date.now() - from < 180_000; ) {
+    const a = cpu();
+    await sleep(4000);
+    const spent = cpu().map((v, i) => v - a[i]);
+    calm = spent[3] / spent.reduce((x, y) => x + y) > 0.6 ? calm + 1 : 0;
+  }
+  console.log(`      the emulator settled after ${Math.round((Date.now() - from) / 1000)} s`);
+}
+
 async function main() {
   // A fresh emulator updates Google's apps, which closes others while they run.
   try { sh("pm disable-user --user 0 com.android.vending"); } catch (e) { console.log(e.message); }
@@ -100,6 +113,7 @@ async function main() {
   const google = webview >= 124;
   console.log(`      WebView ${webview}, ${google ? "with" : "without"} Google Play services`);
   if (!google) sh("pm disable-user --user 0 com.google.android.gms");
+  await settled();
   adb("install", "-r", oldApk);
   sh(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
 
@@ -291,7 +305,7 @@ async function main() {
 
 let failed = false;
 try {
-  const limit = sleep(12 * 60_000).then(() => { throw new Error("the whole test took too long"); });
+  const limit = sleep(15 * 60_000).then(() => { throw new Error("the whole test took too long"); });
   await Promise.race([main(), limit]);
 } catch (e) {
   failed = true;
