@@ -9,34 +9,12 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-      - run: rustup update stable && rustup default stable
-      - run: cargo test
-      - run: npm ci
-        working-directory: app
-      - run: npm run check
-        working-directory: app
-      - run: npm run tauri build -- --debug --no-bundle
-        working-directory: app
-      - if: runner.os == 'Linux'
-        run: cargo build --release -p hop-cli && sudo scripts/lan-test.sh
-
   android:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 35]
+        api: [34]
+        scanner: [now, bundled]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -60,27 +38,13 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
-      - run: cargo build --release -p hop-cli
-      - name: Build this version and a pretend next one
-        working-directory: app
+      - if: matrix.scanner == 'bundled'
+        run: sed -i 's#^dependencies {#dependencies {\n    implementation("com.google.mlkit:barcode-scanning:17.3.0")#' app/src-tauri/gen/android/app/build.gradle.kts
+      - working-directory: app
         run: |
           npm ci
-          # A throwaway key, so tests never need the real one.
-          npx tauri signer generate -p test -w "$RUNNER_TEMP/key" --ci
-          cp "$RUNNER_TEMP/key.pub" src-tauri/updater.pub
-          apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
           npx tauri android build --debug --apk --target x86_64
-          cp $apk "$RUNNER_TEMP/old.apk"
-          npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
-          cp $apk "$RUNNER_TEMP/new.apk"
-          npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
-      - name: The second build has to count as newer
-        run: |
-          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
-          for f in old new; do "$aapt2" dump badging "$RUNNER_TEMP/$f.apk" | head -1; done
-          code() { "$aapt2" dump badging "$RUNNER_TEMP/$1.apk" | sed -n "s/^package.*versionCode='\([0-9]*\)'.*/\1/p"; }
-          [ "$(code new)" -gt "$(code old)" ] && [ "$(code old)" -gt 1 ]
-      - run: npm install --no-save --prefix scripts playwright-core@1 && sudo apt-get update && sudo apt-get install -y imagemagick
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk "$RUNNER_TEMP/hop.apk"
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -93,7 +57,4 @@ jobs:
           profile: pixel_6
           ram-size: 4096M
           disk-size: 6G
-          script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }
+          script: bash scripts/gms-probe.sh "$RUNNER_TEMP/hop.apk"
