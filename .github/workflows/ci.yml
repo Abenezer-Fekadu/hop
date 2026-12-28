@@ -41,10 +41,8 @@ jobs:
     timeout-minutes: 75
     env:
       HOP_UPDATE_URL: http://10.0.2.2:8787/latest.json
-      # With debug information the app is half a gigabyte.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_STRIP: symbols
       SHOTS_IN_LOG: "1"
+      POSTER: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,17 +59,21 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: cargo build --release -p hop-cli
+      # Built like a release, as shrinking the app can break it. The only
+      # difference is that the test may look inside.
       - name: Build this version and a pretend next one
         working-directory: app
         run: |
           npm ci
+          export HOP_TESTABLE=1 HOP_KEYSTORE="$RUNNER_TEMP/test.jks" HOP_KEYSTORE_PASSWORD=temporary
+          keytool -genkeypair -keystore "$HOP_KEYSTORE" -storepass temporary -alias hop -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
           # A throwaway key, so tests never need the real one.
           npx tauri signer generate -p test -w "$RUNNER_TEMP/key" --ci
           cp "$RUNNER_TEMP/key.pub" src-tauri/updater.pub
-          apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-          npx tauri android build --debug --apk --target x86_64
+          apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          npx tauri android build --apk --target x86_64
           cp $apk "$RUNNER_TEMP/old.apk"
-          npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
+          npx tauri android build --apk --target x86_64 --config '{"version":"0.99.0"}'
           cp $apk "$RUNNER_TEMP/new.apk"
           npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
       - name: The second build has to count as newer
@@ -80,7 +82,7 @@ jobs:
           for f in old new; do "$aapt2" dump badging "$RUNNER_TEMP/$f.apk" | head -1; done
           code() { "$aapt2" dump badging "$RUNNER_TEMP/$1.apk" | sed -n "s/^package.*versionCode='\([0-9]*\)'.*/\1/p"; }
           [ "$(code new)" -gt "$(code old)" ] && [ "$(code old)" -gt 1 ]
-      - run: npm install --no-save --prefix scripts playwright-core@1 && sudo apt-get update && sudo apt-get install -y imagemagick
+      - run: npm install --no-save --prefix scripts playwright-core@1 && sudo apt-get update && sudo apt-get install -y imagemagick qrencode
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -93,6 +95,9 @@ jobs:
           profile: pixel_6
           ram-size: 4096M
           disk-size: 6G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
+          # Hang a poster with a real Hop code in front of the emulator's camera.
+          pre-emulator-launch-script: bash scripts/poster.sh
           script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
       - if: always()
         uses: actions/upload-artifact@v4
