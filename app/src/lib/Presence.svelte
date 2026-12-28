@@ -33,8 +33,8 @@
 
 <style>
   b { color: #fff; font-weight: 650; }
-  button { margin-top: 8px; border-color: transparent; background: rgb(255 255 255 / 0.16); color: #fff; }
-  @media (hover: hover) { button:hover { border-color: transparent; background: rgb(255 255 255 / 0.26); } }
+  button { margin-top: 8px; border-color: transparent; background: rgb(255 255 255 / 0.11); color: #fff; }
+  @media (hover: hover) { button:hover { border-color: transparent; background: rgb(255 255 255 / 0.2); } }
   span { position: absolute; translate: -50% -50%; border-radius: 50%; display: grid; place-items: center; }
   .me { width: 60px; height: 60px; background: var(--dot); color: #2a1d00; }
   .other { width: 40px; height: 40px; background: #fff; color: var(--deeper); }

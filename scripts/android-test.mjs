@@ -86,6 +86,15 @@ async function page() {
 }
 const front = () => sh(`am start -n ${pkg}/.MainActivity`);
 const home = () => sh("input keyevent HOME");
+/** Presses Back. The emulator's own home screen sometimes hangs, and the message about that would take the key. */
+async function back() {
+  if (/Application Not Responding: com\.google\.android\.apps\.nexuslauncher/.test(sh("dumpsys window windows"))) {
+    console.log("      the emulator's home screen hangs, closing it");
+    sh("am force-stop com.google.android.apps.nexuslauncher");
+    await sleep(1500);
+  }
+  sh("input keyevent BACK");
+}
 const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
@@ -182,7 +191,8 @@ async function main() {
     shot("3-scanning");
     await p.locator("dialog").getByRole("button", { name: "Apps" }).waitFor();
     shot("3-scanned");
-    sh("input keyevent BACK");
+    await back();
+    await p.locator("dialog").waitFor({ state: "detached" });
     ok(`scans a code ${google ? "with" : "without"} Google Play services`);
   }
 
@@ -262,7 +272,7 @@ async function main() {
   await p.getByRole("button", { name: "ocean" }).click();
   await sleep(700);
   shot("6-settings");
-  sh("input keyevent BACK");
+  await back();
   await p.getByRole("heading", { name: "What to send" }).waitFor();
   ok("history, themes and the back button work");
 

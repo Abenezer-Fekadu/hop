@@ -169,7 +169,7 @@
     .logo { display: flex; margin: 0 0 22px 8px; }
     .tabs { grid-template-columns: none; gap: 6px; }
     .tab { min-height: 52px; display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 0 6px; font-size: 1rem; border-radius: 26px; }
-    .tab[aria-current] { background: rgb(255 255 255 / 0.13); }
+    .tab[aria-current] { background: rgb(255 255 255 / 0.11); }
     .track { width: auto; left: 6px; z-index: 1; top: 6px; transform: translateY(calc(var(--at) * 58px)); }
     .track i { margin: 0; }
     .mark { z-index: 2; }
@@ -180,7 +180,7 @@
       76% { transform: scale(0.86, 1.12); }
     }
   }
-  @media (min-width: 720px) and (hover: hover) { .tab:hover { background: rgb(255 255 255 / 0.13); } }
+  @media (min-width: 720px) and (hover: hover) { .tab:hover { background: rgb(255 255 255 / 0.11); } }
 
   .alert {
     display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; max-width: 960px;

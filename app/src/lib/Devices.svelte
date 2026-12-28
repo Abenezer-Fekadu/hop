@@ -60,7 +60,7 @@
   section { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); align-content: start; }
   .title { display: flex; justify-content: space-between; align-items: center; min-height: 24px; }
   .title button { margin: -10px -12px -10px 0; color: var(--go); }
-  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .device {
     width: 100%; min-height: 68px; display: flex; align-items: center; gap: 14px; text-align: left; padding: 0 16px 0 10px;
     border-radius: var(--round);
