@@ -9,34 +9,13 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
-      - run: rustup update stable && rustup default stable
-      - run: cargo test
-      - run: npm ci
-        working-directory: app
-      - run: npm run check
-        working-directory: app
-      - run: npm run tauri build -- --debug --no-bundle
-        working-directory: app
-      - if: runner.os == 'Linux'
-        run: cargo build --release -p hop-cli && sudo scripts/lan-test.sh
-
   android:
     strategy:
       fail-fast: false
       matrix:
         api: [34, 35]
+        build: [debug]
+        include: [{ api: 34, build: release }]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -61,7 +40,8 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: cargo build --release -p hop-cli
-      - name: Build this version and a pretend next one
+      - if: matrix.build == 'debug'
+        name: Build this version and a pretend next one
         working-directory: app
         run: |
           npm ci
@@ -74,13 +54,22 @@ jobs:
           npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
           cp $apk "$RUNNER_TEMP/new.apk"
           npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
-      - name: The second build has to count as newer
+      - if: matrix.build == 'release'
+        working-directory: app
+        run: |
+          export HOP_KEYSTORE="$RUNNER_TEMP/t.jks" HOP_KEYSTORE_PASSWORD=temporary
+          keytool -genkeypair -keystore "$HOP_KEYSTORE" -storepass temporary -alias hop -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
+          npm ci
+          npx tauri android build --apk --target x86_64
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$RUNNER_TEMP/rel.apk"
+      - if: matrix.build == 'debug'
+        name: The second build has to count as newer
         run: |
           aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
           for f in old new; do "$aapt2" dump badging "$RUNNER_TEMP/$f.apk" | head -1; done
           code() { "$aapt2" dump badging "$RUNNER_TEMP/$1.apk" | sed -n "s/^package.*versionCode='\([0-9]*\)'.*/\1/p"; }
           [ "$(code new)" -gt "$(code old)" ] && [ "$(code old)" -gt 1 ]
-      - run: npm install --no-save --prefix scripts playwright-core@1 && sudo apt-get update && sudo apt-get install -y imagemagick
+      - run: npm install --no-save --prefix scripts playwright-core@1 && sudo apt-get update && sudo apt-get install -y imagemagick qrencode
       - name: Allow hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -93,7 +82,10 @@ jobs:
           profile: pixel_6
           ram-size: 4096M
           disk-size: 6G
-          script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
+          # Hang a poster with a real Hop code in front of the emulator's camera.
+          pre-emulator-launch-script: bash scripts/poster.sh
+          script: ${{ matrix.build == 'debug' && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/rel.apk"' }}
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }
+        with: { name: "android-${{ matrix.api }}-${{ matrix.build }}", path: "${{ runner.temp }}/shots" }

@@ -110,6 +110,14 @@ async function main() {
   shot("1-shared");
   ok("a file shared from another app is ready to send");
 
+  // Google Play services restarts when it updates. Hop must not go with it.
+  const pid = sh(`pidof ${pkg}`);
+  await sleep(5000);
+  sh("am force-stop com.google.android.gms");
+  await sleep(5000);
+  check(sh(`pidof ${pkg} || true`) === pid, "Hop was closed together with Google Play services");
+  ok("keeps running when Google Play services stops");
+
   const receiver = start("laptop", "receive", "--yes", "--into", join(work, "in"));
   const laptop = await until("the laptop's code", 30, () => receiver.out.match(/hop1\S+/)?.[0]);
   await p.getByRole("button", { name: "Use a Hop code" }).click();
@@ -137,6 +145,21 @@ async function main() {
   const apk = readdirSync(join(work, "in")).find((f) => f.endsWith(".apk"));
   check(apk && sha(join(work, "in", apk)) === installed, "the sent app differs");
   ok(`an installed app was sent as ${apk}`);
+
+  // The emulator's camera looks at a poster with a Hop code. Google Play
+  // services is off, as on phones that don't have it.
+  if (process.env.POSTER) {
+    sh(`pm grant ${pkg} android.permission.CAMERA`);
+    sh("pm disable-user --user 0 com.google.android.gms");
+    await p.getByRole("button", { name: "Scan a code" }).click();
+    await sleep(700);
+    shot("3-scanning");
+    await p.locator("dialog").getByRole("button", { name: "Apps" }).waitFor();
+    shot("3-scanned");
+    sh("input keyevent BACK");
+    sh("pm enable com.google.android.gms");
+    ok("scans a code without Google Play services");
+  }
 
   // The phone receives while the app is off screen.
   const big = join(work, "big.bin");
