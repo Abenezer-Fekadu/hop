@@ -1450,7 +1450,7 @@ impl Node {
                 let mut last = last_knock.lock().unwrap();
                 if last.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
                     *last = Some(Instant::now());
-                    tokio::spawn(self.clone().open_to(who, ip));
+                    tokio::spawn(self.clone().open_to(who.port, ip));
                 }
             }
         });
@@ -1510,10 +1510,12 @@ impl Node {
         }
     }
 
-    /// A firewall lets in replies to what its own computer sent. Trying to
-    /// connect back sends something, and the attempt itself is refused.
-    async fn open_to(self, who: beacon::Who, ip: Ipv4Addr) {
-        let addr = EndpointAddr::new(who.id).with_ip_addr((ip, who.port).into());
+    /// A firewall lets in replies to what its own computer sent, so this sends
+    /// something. It looks for a device that doesn't exist: a second connection
+    /// to the real one could get in the way of the one it is opening.
+    async fn open_to(self, port: u16, ip: Ipv4Addr) {
+        let nobody = iroh::SecretKey::from_bytes(&proto::random::<32>()).public();
+        let addr = EndpointAddr::new(nobody).with_ip_addr((ip, port).into());
         let attempt = self.0.endpoint.connect(addr, b"hop/knock");
         timeout(Duration::from_secs(2), attempt).await.ok();
     }
