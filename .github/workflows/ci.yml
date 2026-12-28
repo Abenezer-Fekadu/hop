@@ -24,6 +24,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_STRIP: symbols
       SHOTS_IN_LOG: "1"
+      POSTER: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -85,7 +86,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
           # Hang a poster with a real Hop code in front of the emulator's camera.
           pre-emulator-launch-script: bash scripts/poster.sh
-          script: ${{ matrix.build == 'debug' && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/rel.apk"' }}
+          script: ${{ matrix.api == 34 && matrix.build == 'debug' && 'bash scripts/gms-probe.sh "$RUNNER_TEMP/old.apk"' || matrix.build == 'debug' && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/rel.apk"' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "android-${{ matrix.api }}-${{ matrix.build }}", path: "${{ runner.temp }}/shots" }
