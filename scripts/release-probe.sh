@@ -6,6 +6,7 @@ tap() { for i in $(seq 25); do b=$(dump | grep -oE "text=\"[^\"]*$1[^\"]*\"[^>]*
 adb install -r "$1"; adb shell pm grant $pkg android.permission.CAMERA; adb shell pm grant $pkg android.permission.POST_NOTIFICATIONS
 adb shell settings put global hide_error_dialogs 1
 adb shell pm disable-user --user 0 com.google.android.gms
+sleep 5
 adb shell am start -n $pkg/.MainActivity; sleep 30; pic start
 tap "Scan a code"; sleep 1; pic scanning; sleep 8; pic scanned
 if dump | grep -qE 'text="[^"]*Apps'; then echo "PROBE release build scanned the code"; else echo "PROBE release build did NOT scan"; adb logcat -d | grep -iE "barhopper|mlkit|barcode|AndroidRuntime" | tail -40; exit 1; fi

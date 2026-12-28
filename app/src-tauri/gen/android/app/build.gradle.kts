@@ -51,6 +51,8 @@ android {
             }
         }
         getByName("release") {
+            // Lets the Android test drive the same shrunk app that people get.
+            isDebuggable = System.getenv("HOP_TESTABLE") != null
             if (keystore != null) signingConfig = signingConfigs.getByName("release")
             optimization {
                enable = true

@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# The QR reader finds these by name. Without them, scanning crashes the app.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }

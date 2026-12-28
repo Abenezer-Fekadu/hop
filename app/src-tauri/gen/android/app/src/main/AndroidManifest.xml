@@ -80,8 +80,8 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Loads an emoji font from Google Play services at every start. That
-             ties Hop to it: when it updates, Android closes Hop, mid-transfer. -->
+        <!-- Loads an emoji font from Google Play services at every start, which
+             lets Android close Hop, mid-transfer, when Play services updates. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

@@ -1,5 +1,5 @@
 // Drives the real app on a running emulator, with `hop` on this computer as the
-// other device. Needs adb, playwright-core, and two debug builds:
+// other device. Needs adb, playwright-core, and two builds with HOP_TESTABLE=1:
 //   node scripts/android-test.mjs <old.apk> <new.apk> <new version> <screenshot folder>
 // The builds must have HOP_UPDATE_URL=http://10.0.2.2:8787/latest.json, and
 // <new.apk>.sig must hold a signature by the key in app/src-tauri/updater.pub.
@@ -93,6 +93,13 @@ async function main() {
   // A fresh emulator updates Google's apps, which closes others while they run.
   try { sh("pm disable-user --user 0 com.android.vending"); } catch (e) { console.log(e.message); }
   sh("settings put global hide_error_dialogs 1");
+  // Old WebViews hold on to a font from Google Play services, and Android
+  // closes every app showing one when that stops. So there, test without it,
+  // as on phones that never had it.
+  const webview = Number(sh("dumpsys package com.google.android.webview").match(/versionName=(\d+)/)?.[1]);
+  const google = webview >= 124;
+  console.log(`      WebView ${webview}, ${google ? "with" : "without"} Google Play services`);
+  if (!google) sh("pm disable-user --user 0 com.google.android.gms");
   adb("install", "-r", oldApk);
   sh(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
 
@@ -111,13 +118,15 @@ async function main() {
   shot("1-shared");
   ok("a file shared from another app is ready to send");
 
-  // Google Play services restarts when it updates. Hop must not go with it.
-  const pid = sh(`pidof ${pkg}`);
-  await sleep(5000);
-  sh("am force-stop com.google.android.gms");
-  await sleep(5000);
-  check(sh(`pidof ${pkg} || true`) === pid, "Hop was closed together with Google Play services");
-  ok("keeps running when Google Play services stops");
+  if (google) {
+    // Google Play services stops when it updates. Hop must not go with it.
+    const pid = sh(`pidof ${pkg}`);
+    await sleep(5000);
+    sh("am force-stop com.google.android.gms");
+    await sleep(5000);
+    check(sh(`pidof ${pkg} || true`) === pid, "Hop was closed together with Google Play services");
+    ok("keeps running when Google Play services stops");
+  }
 
   const receiver = start("laptop", "receive", "--yes", "--into", join(work, "in"));
   const laptop = await until("the laptop's code", 30, () => receiver.out.match(/hop1\S+/)?.[0]);
@@ -147,19 +156,16 @@ async function main() {
   check(apk && sha(join(work, "in", apk)) === installed, "the sent app differs");
   ok(`an installed app was sent as ${apk}`);
 
-  // The emulator's camera looks at a poster with a Hop code. Google Play
-  // services is off, as on phones that don't have it.
+  // The emulator's camera looks at a poster with a Hop code.
   if (process.env.POSTER) {
     sh(`pm grant ${pkg} android.permission.CAMERA`);
-    sh("pm disable-user --user 0 com.google.android.gms");
     await p.getByRole("button", { name: "Scan a code" }).click();
     await sleep(700);
     shot("3-scanning");
     await p.locator("dialog").getByRole("button", { name: "Apps" }).waitFor();
     shot("3-scanned");
     sh("input keyevent BACK");
-    sh("pm enable com.google.android.gms");
-    ok("scans a code without Google Play services");
+    ok(`scans a code ${google ? "with" : "without"} Google Play services`);
   }
 
   // The phone receives while the app is off screen.

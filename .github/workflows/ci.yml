@@ -14,15 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         api: [34, 35]
-        build: [debug]
-        include: [{ api: 34, build: release }]
+        testable: ['1']
+        include: [{ api: 34, testable: '' }]
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       HOP_UPDATE_URL: http://10.0.2.2:8787/latest.json
-      # With debug information the app is half a gigabyte.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_STRIP: symbols
       SHOTS_IN_LOG: "1"
       POSTER: "1"
     steps:
@@ -41,30 +38,25 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" >/dev/null
           echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: cargo build --release -p hop-cli
-      - if: matrix.build == 'debug'
-        name: Build this version and a pretend next one
+      # Built like a release, as shrinking the app can break it. The only
+      # difference is that the test may look inside.
+      - name: Build this version and a pretend next one
         working-directory: app
         run: |
           npm ci
+          [ -z '${{ matrix.testable }}' ] || export HOP_TESTABLE=1
+          export HOP_KEYSTORE="$RUNNER_TEMP/test.jks" HOP_KEYSTORE_PASSWORD=temporary
+          keytool -genkeypair -keystore "$HOP_KEYSTORE" -storepass temporary -alias hop -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
           # A throwaway key, so tests never need the real one.
           npx tauri signer generate -p test -w "$RUNNER_TEMP/key" --ci
           cp "$RUNNER_TEMP/key.pub" src-tauri/updater.pub
-          apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-          npx tauri android build --debug --apk --target x86_64
+          apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          npx tauri android build --apk --target x86_64
           cp $apk "$RUNNER_TEMP/old.apk"
-          npx tauri android build --debug --apk --target x86_64 --config '{"version":"0.99.0"}'
+          npx tauri android build --apk --target x86_64 --config '{"version":"0.99.0"}'
           cp $apk "$RUNNER_TEMP/new.apk"
           npx tauri signer sign -f "$RUNNER_TEMP/key" -p test "$RUNNER_TEMP/new.apk"
-      - if: matrix.build == 'release'
-        working-directory: app
-        run: |
-          export HOP_KEYSTORE="$RUNNER_TEMP/t.jks" HOP_KEYSTORE_PASSWORD=temporary
-          keytool -genkeypair -keystore "$HOP_KEYSTORE" -storepass temporary -alias hop -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
-          npm ci
-          npx tauri android build --apk --target x86_64
-          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$RUNNER_TEMP/rel.apk"
-      - if: matrix.build == 'debug'
-        name: The second build has to count as newer
+      - name: The second build has to count as newer
         run: |
           aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
           for f in old new; do "$aapt2" dump badging "$RUNNER_TEMP/$f.apk" | head -1; done
@@ -86,7 +78,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
           # Hang a poster with a real Hop code in front of the emulator's camera.
           pre-emulator-launch-script: bash scripts/poster.sh
-          script: ${{ matrix.api == 34 && matrix.build == 'debug' && 'bash scripts/gms-probe.sh "$RUNNER_TEMP/old.apk"' || matrix.build == 'debug' && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/rel.apk"' }}
+          script: ${{ matrix.testable && 'node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"' || 'bash scripts/release-probe.sh "$RUNNER_TEMP/old.apk"' }}
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}-${{ matrix.build }}", path: "${{ runner.temp }}/shots" }
+        with: { name: "android-${{ matrix.api }}-${{ matrix.testable }}", path: "${{ runner.temp }}/shots" }
