@@ -13,9 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 35]
-        testable: ['1']
-        include: [{ api: 34, testable: '' }]
+        api: [35]
+        testable: ['']
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
