@@ -1,5 +1,7 @@
 <script lang="ts">
   import { api } from "./api";
+  import Hero from "./Hero.svelte";
+  import Icon from "./Icon.svelte";
   import SavedDevice from "./SavedDevice.svelte";
   import Segments from "./Segments.svelte";
   import { asFailure, hop } from "./state.svelte";
@@ -32,7 +34,10 @@
 </script>
 
 <div class="page">
-  <h1>Settings</h1>
+  <Hero title="Settings">
+    <p>{s.device_name}, Hop {hop.version}</p>
+    {#snippet scene()}<span class="stamp"><Icon name="settings" size={28} /></span>{/snippet}
+  </Hero>
 
   {#if hop.update}
     <section class="update" aria-live="polite">

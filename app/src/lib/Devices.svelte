@@ -57,7 +57,7 @@
 </section>
 
 <style>
-  section { display: grid; gap: 12px; align-content: start; }
+  section { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); align-content: start; }
   .title { display: flex; justify-content: space-between; align-items: center; min-height: 24px; }
   .title button { margin: -10px -12px -10px 0; color: var(--go); }
   ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -66,11 +66,9 @@
     border-radius: var(--round);
   }
   .device[aria-pressed="true"] { border-color: var(--go); background: var(--tint); }
-  .face { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; background: var(--tint); color: var(--go); flex: none; }
-  .device[aria-pressed="true"] .face { background: var(--card); }
+  .face { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(150deg, var(--deep), var(--deeper)); color: #fff; flex: none; }
   @media (hover: hover) {
     .device:hover { border-color: var(--go); background: var(--tint); }
-    .device:hover .face { background: var(--card); }
   }
   .who { flex: 1; min-width: 0; display: grid; }
   .who .small { font-weight: 400; }

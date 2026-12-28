@@ -3,6 +3,7 @@
   import { slide } from "svelte/transition";
   import { api } from "./api";
   import { bytes, when } from "./format";
+  import Hero from "./Hero.svelte";
   import Icon from "./Icon.svelte";
   import { baseName, describe, summaryIcon } from "./kinds";
   import { move, quick } from "./motion";
@@ -14,6 +15,8 @@
   let filter = $state<Filter>("all");
   let open = $state("");
   const shown = $derived(hop.history.filter((h) => filter === "all" || h.sending === (filter === "sent")));
+  const done = $derived(hop.history.filter((h) => !h.problem));
+  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
   const groups = $derived.by(() => {
     const today = new Date().setHours(0, 0, 0, 0) / 1000;
     const rest = shown.filter((h) => !h.pinned);
@@ -32,7 +35,10 @@
 </script>
 
 <div class="page">
-  <h1>History</h1>
+  <Hero title="History">
+    {#if hop.history.length}<p>{count(done.length, "transfer")} with {count(new Set(done.map((h) => h.peer.id)).size, "device")}, {bytes(done.reduce((n, h) => n + h.summary.bytes, 0))} in all.</p>{/if}
+    {#snippet scene()}<span class="stamp"><Icon name="history" size={28} /></span>{/snippet}
+  </Hero>
   {#if hop.history.length}
     <Segments label="Show" options={[["all", "All"], ["received", "Received"], ["sent", "Sent"]]} value={filter} onchange={(f) => (filter = f)} />
     {#each groups as [name, list] (name)}

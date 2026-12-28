@@ -13,5 +13,5 @@
 <style>
   .segments { display: flex; padding: 4px; gap: 4px; border-radius: 14px; background: var(--tint); }
   button { flex: 1; min-height: 40px; border-radius: 10px; border-color: transparent; background: none; padding: 0 10px; }
-  button[aria-pressed="true"] { background: var(--card); color: var(--go); }
+  button[aria-pressed="true"] { background: var(--go); color: var(--on-go); }
 </style>

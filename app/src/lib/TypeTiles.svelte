@@ -24,11 +24,11 @@
 <style>
   .tiles { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   button {
-    min-height: 92px; padding: 10px 4px; border-radius: var(--round); display: grid; place-items: center; align-content: center; gap: 8px;
+    min-height: 104px; padding: 10px 4px; border-radius: var(--round); display: grid; place-items: center; align-content: center; gap: 8px;
   }
-  span { color: var(--go); transition: transform 0.22s cubic-bezier(0.3, 1.6, 0.6, 1); }
+  span { width: 50px; height: 50px; border-radius: 17px; display: grid; place-items: center; color: #fff; background: linear-gradient(150deg, var(--deep), var(--deeper)); transition: transform 0.22s cubic-bezier(0.3, 1.6, 0.6, 1); }
   @media (hover: hover) {
     button:hover { border-color: var(--go); background: var(--tint); }
-    button:hover span { transform: translateY(-3px); }
+    button:hover span { transform: translateY(-4px) rotate(-4deg); }
   }
 </style>
