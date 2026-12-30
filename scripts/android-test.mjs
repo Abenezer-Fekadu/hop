@@ -88,20 +88,24 @@ async function page() {
 }
 const front = () => sh(`am start -n ${pkg}/.MainActivity`);
 const home = () => sh("input keyevent HOME");
-/** Presses Back. The emulator's own home screen sometimes hangs, and the message about that would take the key. */
-async function back() {
+/** The emulator's own home screen sometimes hangs. The message about that covers what is under it. */
+async function uncover() {
   if (/Application Not Responding: com\.google\.android\.apps\.nexuslauncher/.test(sh("dumpsys window windows"))) {
     console.log("      the emulator's home screen hangs, closing it");
     sh("am force-stop com.google.android.apps.nexuslauncher");
     await sleep(1500);
   }
+}
+async function back() {
+  await uncover();
   sh("input keyevent BACK");
 }
 const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
 /** Presses the first thing on the screen whose description matches. */
-function tap(what) {
+async function tap(what) {
+  await uncover();
   sh("uiautomator dump /sdcard/ui.xml");
   const node = sh("cat /sdcard/ui.xml").match(/<node[^>]*>/g)?.find((n) => what.test(n));
   const at = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
@@ -110,6 +114,8 @@ function tap(what) {
   sh(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
   return true;
 }
+
+const phone = (p) => invoke(p, "code").then((c) => c.text);
 
 /** Just after starting, the emulator can be too busy to open any app in time. */
 async function settled() {
@@ -150,7 +156,7 @@ async function television() {
   const p = await page();
   const s = await invoke(p, "snapshot");
   console.log(`      ${s.settings.device_name}, files ${s.files}, folders ${s.folders}, camera ${s.camera}, ${await p.evaluate(() => `${innerWidth}x${innerHeight}`)}`);
-  check(s.tv && !s.camera, "it isn't recognised as a TV");
+  check(s.tv, "it isn't recognised as a TV");
   await sleep(1500);
   shot("1-start");
   ok("starts from the TV's home screen");
@@ -267,6 +273,7 @@ async function main() {
     await until("the question about the camera", 20, () => tap(/text="(?:While using the app|Only this time)"/i));
     await sleep(700);
     shot("3-scanning");
+    console.log(`      camera: ${sh("dumpsys media.camera | grep -A3 'Active Camera Clients'").replace(/\s+/g, " ").slice(0, 300)}`);
     await p.locator("dialog").getByRole("button", { name: "Apps" }).waitFor();
     shot("3-scanned");
     await back();
@@ -283,14 +290,15 @@ async function main() {
         await p.locator("dialog").waitFor({ state: "detached" });
       }
     }
+    const active = () => sh("dumpsys media.camera").match(/Active Camera Clients:([\s\S]*?)\n\s*\n/)?.[1] ?? "";
+    await until(`the camera to be off, still used: ${active()}`, 10, () => !active().includes(pkg));
     ok(`scans a code ${google ? "with" : "without"} Google Play services`);
   }
 
   // The phone receives while the app is off screen.
   const big = join(work, "big.bin");
   writeFileSync(big, randomBytes(1_500_000_000));
-  const phone = () => invoke(p, "code").then((c) => c.text);
-  let sender = start("laptop2", "send", big, "--to", await phone());
+  let sender = start("laptop2", "send", big, "--to", await phone(p));
   await p.getByRole("button", { name: "Accept" }).waitFor();
   shot("4-offer");
   await p.getByRole("button", { name: "Accept" }).click();
@@ -328,7 +336,7 @@ async function main() {
   const settings = (await invoke(p, "snapshot")).settings;
   await invoke(p, "save_settings", { settings: { ...settings, background: true } });
   await sleep(3000);
-  const code = await phone();
+  const code = await phone(p);
   home();
   await sleep(75_000);
   sender = start("laptop3", "send", "--text", "are you there?", "--to", code);
@@ -344,7 +352,7 @@ async function main() {
   await sleep(4000);
   sh("svc wifi enable; svc data enable");
   await sleep(12_000);
-  sender = start("laptop4", "send", "--text", "back again", "--to", await phone());
+  sender = start("laptop4", "send", "--text", "back again", "--to", await phone(p));
   await p.getByRole("button", { name: "Accept" }).click();
   await p.getByText("back again").waitFor();
   check((await sender.done) === 0, "text after losing the network failed");
@@ -375,7 +383,7 @@ async function main() {
 
 /** An update appears, downloads, and replaces the app. */
 async function updates(p) {
-  const before = (await invoke(p, "snapshot")).settings.device_name + (await phone()).slice(0, 80);
+  const before = (await invoke(p, "snapshot")).settings.device_name + (await phone(p)).slice(0, 80);
   const manifest = JSON.stringify({
     version: newVersion,
     platforms: { android: { url: "http://10.0.2.2:8787/new.apk", signature: readFileSync(`${newApk}.sig`, "utf8") } },
@@ -403,10 +411,10 @@ async function updates(p) {
   shot("7-permission");
   sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
   sh("input keyevent BACK");
-  await until("the new version", 90, () => {
+  await until("the new version", 90, async () => {
     if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
     // The first time, Android asks. Press its button like a person would.
-    tap(/text="(?:Update|Install)"[^>]*package="[^"]*packageinstaller"/i);
+    await tap(/text="(?:Update|Install)"[^>]*package="[^"]*packageinstaller"/i);
     return false;
   });
   server.close();
@@ -415,7 +423,7 @@ async function updates(p) {
   p = await page();
   const after = await invoke(p, "snapshot");
   check(after.version === newVersion, `still version ${after.version}`);
-  check(after.settings.device_name + (await phone()).slice(0, 80) === before, "the update lost this phone's identity");
+  check(after.settings.device_name + (await phone(p)).slice(0, 80) === before, "the update lost this phone's identity");
   shot("8-updated");
   ok(`updated itself to ${newVersion} and kept its identity`);
 }

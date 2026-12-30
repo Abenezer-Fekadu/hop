@@ -31,9 +31,11 @@
 <style>
   /* app.css hides everything else while the camera shows through. */
   .scanner {
-    position: fixed; inset: 0; z-index: 1; padding: 24px;
+    position: fixed; inset: 0; z-index: 2; padding: 24px;
     display: flex; flex-direction: column; align-items: center; justify-content: space-between; text-align: center;
   }
+  /* Until the camera has started, there is nothing to look through. */
+  :global(:root:not(.scanning)) .scanner { background: var(--paper); }
   p { background: var(--paper); border-radius: 12px; padding: 10px 16px; }
   .frame { width: min(70vw, 300px); aspect-ratio: 1; border: 4px solid var(--dot); border-radius: 28px; }
 </style>

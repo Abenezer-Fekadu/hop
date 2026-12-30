@@ -33,7 +33,7 @@
       {/each}
     </ul>
     {#if hop.tray.length > 1}<button class="plain small all" onclick={() => (hop.tray = [])}>Remove all {hop.tray.length}</button>{/if}
-  {:else if !touch && !hop.tv}
+  {:else if !touch && hop.platform !== "android"}
     <p class="soft small">Or drop files anywhere in this window, or paste text or a link.</p>
   {/if}
 </section>

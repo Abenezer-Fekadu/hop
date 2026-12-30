@@ -29,6 +29,7 @@ import android.webkit.MimeTypeMap
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
@@ -148,7 +149,7 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     out.put("tv", tv)
     out.put("files", !tv || canChoose(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")))
     out.put("folders", !tv || canChoose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)))
-    out.put("camera", pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+    out.put("camera", !tv && pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
     invoke.resolve(out)
   }
 
@@ -338,6 +339,21 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
       probe.delete()
     }
     return folder.path
+  }
+
+  /** The scanner leaves the camera on when it is stopped while still starting. */
+  @Command
+  fun stopCamera(invoke: Invoke) = activity.runOnUiThread {
+    val camera = ProcessCameraProvider.getInstance(activity)
+    // Runs after the scanner's own listener, which is what switches it on.
+    camera.addListener({
+      try {
+        camera.get().unbindAll()
+        invoke.resolve()
+      } catch (e: Exception) {
+        invoke.reject(e.message ?: "camera")
+      }
+    }, ContextCompat.getMainExecutor(activity))
   }
 
   /** Paints what shows behind the system bars. */

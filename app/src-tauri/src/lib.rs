@@ -255,6 +255,14 @@ async fn appearance(app: AppHandle, color: String, dark: bool) -> Reply<()> {
     Ok(())
 }
 
+/// Makes sure the scanner has let go of the camera.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn stop_camera(app: AppHandle) -> Reply<()> {
+    phone_of(&app).stop_camera().await;
+    Ok(())
+}
+
 /// What another app shared with Hop since the last call.
 #[cfg(target_os = "android")]
 #[tauri::command]
@@ -471,6 +479,8 @@ pub fn run() {
             update::install_update,
             #[cfg(target_os = "android")]
             pick,
+            #[cfg(target_os = "android")]
+            stop_camera,
             #[cfg(target_os = "android")]
             take_shared,
             #[cfg(target_os = "android")]

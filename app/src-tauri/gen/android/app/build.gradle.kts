@@ -95,6 +95,8 @@ dependencies {
     // The scanner plugin alone downloads its QR reader through Google Play
     // services, on first use. This brings the reader along.
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    // The version the scanner plugin uses, to switch the camera off after it.
+    implementation("androidx.camera:camera-lifecycle:1.5.1")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

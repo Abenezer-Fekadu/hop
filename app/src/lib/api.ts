@@ -39,7 +39,7 @@ const android = /Android/.test(navigator.userAgent);
 
 /** Shows the camera behind the page, which hides itself except for a frame. */
 async function scan(stop: Promise<void>): Promise<string | null> {
-  const camera = await import("@tauri-apps/plugin-barcode-scanner");
+  const [camera, { invoke }] = await Promise.all([import("@tauri-apps/plugin-barcode-scanner"), import("@tauri-apps/api/core")]);
   let state = await camera.checkPermissions();
   if (state !== "granted") state = await camera.requestPermissions();
   if (state !== "granted") {
@@ -47,11 +47,8 @@ async function scan(stop: Promise<void>): Promise<string | null> {
   }
   document.documentElement.classList.add("scanning");
   let stopped = false;
-  const began = Date.now();
   const leave = async () => {
     stopped = true;
-    // Stopped while it starts, the camera would stay on.
-    await new Promise((r) => setTimeout(r, began + 800 - Date.now()));
     await camera.cancel();
     return null;
   };
@@ -67,6 +64,8 @@ async function scan(stop: Promise<void>): Promise<string | null> {
     );
     return await Promise.race([found, stop.then(leave)]);
   } finally {
+    // Stopped while it starts, the scanner alone would leave the camera on.
+    await invoke("stop_camera").catch(() => {});
     document.documentElement.classList.remove("scanning");
   }
 }

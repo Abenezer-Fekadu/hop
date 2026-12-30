@@ -89,6 +89,10 @@ impl Phone {
             .await;
     }
 
+    pub async fn stop_camera(&self) {
+        self.fire("stopCamera", json!({})).await;
+    }
+
     pub async fn service(&self, s: &Status) {
         let args = json!({
             "keep": s.keep, "busy": s.busy, "title": s.title, "text": s.text, "percent": s.percent,
