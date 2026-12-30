@@ -13,8 +13,8 @@ export interface Api {
   apps: { list(): Promise<AppInfo[]>; pick(ids: string[]): Promise<Outgoing[]> } | null;
   /** Items shared from other apps, now and later. */
   onShared(add: (items: Outgoing[]) => void, failed: (e: unknown) => void): Promise<void>;
-  /** Reads a QR code with the camera. Null where there is no scanner. */
-  scan: ((stop: Promise<void>) => Promise<string | null>) | null;
+  /** Reads a QR code with the camera. Null if the user went back. */
+  scan(stop: Promise<void>): Promise<string | null>;
   checkUpdate(): Promise<Available | null>;
   downloadUpdate(progress: (moved: number, total: number) => void): Promise<void>;
   installUpdate(): Promise<void>;
@@ -46,9 +46,26 @@ async function scan(stop: Promise<void>): Promise<string | null> {
     throw { code: "HOP-CAM-1", message: "Hop can't use the camera", hint: "Allow it in the phone's settings, or paste the code." };
   }
   document.documentElement.classList.add("scanning");
+  let stopped = false;
+  const began = Date.now();
+  const leave = async () => {
+    stopped = true;
+    // Stopped while it starts, the camera would stay on.
+    await new Promise((r) => setTimeout(r, began + 800 - Date.now()));
+    await camera.cancel();
+    return null;
+  };
   try {
-    const found = camera.scan({ windowed: true, formats: [camera.Format.QRCode] }).then((r) => r.content);
-    return await Promise.race([found, stop.then(() => camera.cancel()).then(() => null)]);
+    const found = camera.scan({ windowed: true, formats: [camera.Format.QRCode] }).then(
+      (r) => r.content,
+      (e) => {
+        // Stopping also ends the scan with an error.
+        if (stopped) return null;
+        const reason = e?.message ?? String(e);
+        throw { code: "HOP-CAM-2", message: `The camera didn't start (${reason})`, hint: "Close other apps that use it, or paste the code." };
+      },
+    );
+    return await Promise.race([found, stop.then(leave)]);
   } finally {
     document.documentElement.classList.remove("scanning");
   }
@@ -94,7 +111,7 @@ async function native(): Promise<Api> {
       await listen("shared", take);
       await take();
     },
-    scan: android ? scan : null,
+    scan,
     checkUpdate: () => invoke("check_update"),
     downloadUpdate: async (progress) => {
       const stop = await listen<[number, number]>("update", (e) => progress(...e.payload));

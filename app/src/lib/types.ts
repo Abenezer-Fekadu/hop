@@ -28,6 +28,10 @@ export interface Settings {
 export interface Snapshot {
   settings: Settings; nearby: Device[]; known: Known[]; history: HistoryRecord[];
   id: string; addresses: string[]; platform: string; version: string;
+  /** Used with a remote, from across the room. */
+  tv: boolean;
+  /** Whether there is something to choose files or folders with, and a camera. */
+  files: boolean; folders: boolean; camera: boolean;
 }
 export interface Check { name: string; status: "ok" | "warn" | "fail" | "skipped"; summary: string; fix: string }
 export interface Failure { code: string; message: string; hint: string }

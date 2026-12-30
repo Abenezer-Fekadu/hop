@@ -56,6 +56,7 @@ Either side can pause. The connection stays open while it waits, and only the si
 - A foreground service keeps a transfer running with the screen off, and shows its progress with Pause, Continue and Cancel. Receiving in the background is optional and uses the same service.
 - Apps are sent as their installer. An app delivered in parts goes as one `.apks` file, which Hop on the other phone installs. Parts made for one phone may not fit another.
 - Received files go to a folder in Download or Documents, because Android lets apps write nowhere else without broad access.
+- Android TV uses the same app. `remote.ts` moves the focus with the arrows of a remote. Tiles for photos and files are hidden where the TV has no file picker, which leaves apps and text to send. TVs show no notifications, so a request is only seen while Hop is open.
 
 ## Updates
 

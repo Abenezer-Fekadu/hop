@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { followRemote } from "./remote";
 import { theme } from "./theme.svelte";
 import type { Decision, Device, Failure, HistoryRecord, HopEvent, Known, Outgoing, PathInfo, Peer, PickKind, Settings, Summary } from "./types";
 
@@ -35,6 +36,8 @@ const empty: Summary = { files: 0, folders: 0, texts: 0, bytes: 0, names: [], ty
 export interface Target extends Device { away: boolean }
 
 export type Tab = "send" | "history" | "settings";
+/** The pages within the settings. */
+export type Section = "device" | "look" | "receiving" | "connection" | "devices" | "history" | "updates";
 export type SheetName = "code" | "trouble" | "text" | "apps" | "what";
 
 export const isRunning = (t: Transfer) => t.phase !== "done" && t.phase !== "failed";
@@ -44,12 +47,21 @@ class Hop {
   platform = $state("");
   version = $state("");
   update = $state<{ version: string; phase: "found" | "downloading" | "ready" | "installing"; percent: number } | null>(null);
+  /** The update the user doesn't want to hear of again until the next start. */
+  later = $state("");
+  tv = $state(false);
+  files = $state(true);
+  folders = $state(true);
+  camera = $state(false);
+  /** Ends the scan that is running. */
+  stopScan = $state<(() => void) | null>(null);
   nearby = $state<Device[]>([]);
   known = $state<Known[]>([]);
   history = $state<HistoryRecord[]>([]);
   id = $state("");
   addresses = $state<string[]>([]);
   tab = $state<Tab>("send");
+  section = $state<Section | null>(null);
   sheet = $state<SheetName | null>(null);
   /** A device chosen before anything to send. It gets whatever is picked next. */
   aim = $state<Target | null>(null);
@@ -67,6 +79,8 @@ class Hop {
     const all = [...near, ...away.map((k) => ({ ...k, name: k.label || k.name, away: true }))];
     return all.sort((a, b) => Number(b.favorite) - Number(a.favorite) || Number(a.away) - Number(b.away));
   });
+  /** This device, as its icon shows it. */
+  kind = $derived(this.tv ? "androidtv" : this.platform);
   running = $derived(this.transfers.filter((t) => isRunning(t)).length);
 
   async start() {
@@ -91,7 +105,8 @@ class Hop {
   async refresh() {
     try {
       const s = await api.snapshot();
-      Object.assign(this, { settings: s.settings, platform: s.platform, version: s.version, nearby: s.nearby, known: s.known, history: s.history, id: s.id, addresses: s.addresses, startError: null });
+      Object.assign(this, { settings: s.settings, platform: s.platform, version: s.version, nearby: s.nearby, known: s.known, history: s.history, id: s.id, addresses: s.addresses, startError: null, tv: s.tv, files: s.files, folders: s.folders, camera: s.camera });
+      if (s.tv) followRemote();
     } catch (e) {
       this.startError = asFailure(e);
     }
@@ -181,6 +196,7 @@ class Hop {
 
   /** Finds a newer version and downloads it. Installing waits for a tap. */
   async checkUpdate(): Promise<boolean> {
+    this.later = "";
     if (this.update && this.update.phase !== "found") return true;
     const found = await api.checkUpdate();
     if (!found) return false;
@@ -294,9 +310,10 @@ class Hop {
 }
 
 export function asFailure(e: unknown): Failure {
-  return e && typeof e === "object" && "hint" in e
-    ? (e as Failure)
-    : { code: "HOP-APP-1", message: String(e), hint: "Restart Hop and try again." };
+  if (e && typeof e === "object" && "hint" in e) return e as Failure;
+  // Parts of the system report with a message alone.
+  const message = e && typeof e === "object" ? ("message" in e ? String(e.message) : JSON.stringify(e)) : String(e);
+  return { code: "HOP-APP-1", message, hint: "Restart Hop and try again." };
 }
 
 export const hop = new Hop();

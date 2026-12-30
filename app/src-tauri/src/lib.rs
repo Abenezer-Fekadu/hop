@@ -53,6 +53,26 @@ impl Engine {
     }
 }
 
+/// What this device offers besides Hop. Known once the engine has started.
+#[derive(Clone, Copy, Serialize)]
+#[cfg_attr(target_os = "android", derive(serde::Deserialize))]
+struct Abilities {
+    tv: bool,
+    files: bool,
+    folders: bool,
+    camera: bool,
+}
+
+#[derive(Default)]
+struct Offers(std::sync::OnceLock<Abilities>);
+
+const COMPUTER: Abilities = Abilities {
+    tv: false,
+    files: true,
+    folders: true,
+    camera: false,
+};
+
 #[derive(Serialize)]
 struct Snapshot {
     settings: Settings,
@@ -63,6 +83,8 @@ struct Snapshot {
     addresses: Vec<String>,
     platform: &'static str,
     version: String,
+    #[serde(flatten)]
+    abilities: Abilities,
 }
 
 #[tauri::command]
@@ -77,6 +99,7 @@ async fn snapshot(app: AppHandle, engine: State<'_, Engine>) -> Reply<Snapshot> 
         addresses: node.addresses(),
         platform: std::env::consts::OS,
         version: app.package_info().version.to_string(),
+        abilities: *app.state::<Offers>().0.get().unwrap_or(&COMPUTER),
     })
 }
 
@@ -338,13 +361,24 @@ async fn start(app: &AppHandle) -> Result<Node, HopError> {
     let failed = |e: tauri::Error| HopError::Start(e.to_string());
     let data_dir = dirs.app_local_data_dir().map_err(failed)?;
     #[cfg(target_os = "android")]
-    let (device_name, download_dir, opener) = {
+    let (platform, device_name, download_dir, opener) = {
         let phone = phone_of(app);
         let device = phone.device().await?;
-        (device.name, device.downloads, Some(phone.opener()))
+        app.state::<Offers>().0.set(device.abilities).ok();
+        let platform = if device.abilities.tv {
+            "androidtv"
+        } else {
+            "android"
+        };
+        (
+            platform,
+            device.name,
+            device.downloads,
+            Some(phone.opener()),
+        )
     };
     #[cfg(not(target_os = "android"))]
-    let (device_name, download_dir, opener) = {
+    let (platform, device_name, download_dir, opener) = {
         let host = std::env::var("COMPUTERNAME")
             .or_else(|_| std::fs::read_to_string("/etc/hostname"))
             .map(|h| h.trim().to_string())
@@ -355,7 +389,7 @@ async fn start(app: &AppHandle) -> Result<Node, HopError> {
             .or_else(|_| dirs.app_data_dir().map(|d| d.join("Received")))
             .map_err(failed)?;
         let name = host.unwrap_or_else(|| format!("My {} device", std::env::consts::OS));
-        (name, downloads, None)
+        (std::env::consts::OS, name, downloads, None)
     };
     let node = Node::start(Config {
         data_dir,
@@ -365,6 +399,7 @@ async fn start(app: &AppHandle) -> Result<Node, HopError> {
             ..Default::default()
         },
         network: Network::Normal,
+        platform: platform.into(),
         opener,
     })
     .await?;
@@ -391,6 +426,7 @@ pub fn run() {
         .plugin(tauri_plugin_barcode_scanner::init());
     builder
         .manage(Shared::default())
+        .manage(Offers::default())
         .manage(update::Updates::default())
         .setup(|app| {
             if let Ok(dir) = app.path().app_local_data_dir()

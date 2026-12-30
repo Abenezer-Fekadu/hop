@@ -1,6 +1,7 @@
 // Drives the real app on a running emulator, with `hop` on this computer as the
 // other device. Needs adb, playwright-core, and two builds with HOP_TESTABLE=1:
 //   node scripts/android-test.mjs <old.apk> <new.apk> <new version> <screenshot folder>
+// With TV=1 it expects an Android TV instead of a phone, and uses its remote.
 // The builds must have HOP_UPDATE_URL=http://10.0.2.2:8787/latest.json, and
 // <new.apk>.sig must hold a signature by the key in app/src-tauri/updater.pub.
 import { execFileSync, spawn } from "node:child_process";
@@ -21,6 +22,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const adb = (...a) => execFileSync("adb", a, { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120_000 }).trim();
 const sh = (cmd) => adb("shell", cmd);
 const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const tv = process.env.TV === "1";
 const began = Date.now();
 const ok = (text) => console.log(`ok  ${text} (${Math.round((Date.now() - began) / 1000)} s in)`);
 function shot(name) {
@@ -98,6 +100,17 @@ async function back() {
 const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
+/** Presses the first thing on the screen whose description matches. */
+function tap(what) {
+  sh("uiautomator dump /sdcard/ui.xml");
+  const node = sh("cat /sdcard/ui.xml").match(/<node[^>]*>/g)?.find((n) => what.test(n));
+  const at = node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+  if (!at) return false;
+  const [x1, y1, x2, y2] = at.slice(1).map(Number);
+  sh(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
+  return true;
+}
+
 /** Just after starting, the emulator can be too busy to open any app in time. */
 async function settled() {
   const cpu = () => sh("head -1 /proc/stat").split(/\s+/).slice(1).map(Number);
@@ -109,6 +122,71 @@ async function settled() {
     calm = spent[3] / spent.reduce((x, y) => x + y) > 0.6 ? calm + 1 : 0;
   }
   console.log(`      the emulator settled after ${Math.round((Date.now() - from) / 1000)} s`);
+}
+
+/** Presses arrows on the remote until something is chosen, then OK. */
+async function choose(p, name, ways) {
+  const at = () => p.evaluate(() => {
+    const e = document.activeElement;
+    return (e.getAttribute("aria-label") || e.innerText || e.id).trim();
+  });
+  const seen = [];
+  for (const way of ways) {
+    if (seen.at(-1)?.startsWith(name)) break;
+    sh(`input keyevent DPAD_${way}`);
+    await sleep(600);
+    seen.push(await at());
+  }
+  console.log(`      remote: ${seen.map((s) => s.replace(/\s+/g, " ").slice(0, 30)).join(" > ")}`);
+  check(seen.at(-1)?.startsWith(name), `the remote can't reach ${name}`);
+  sh("input keyevent DPAD_CENTER");
+}
+
+/** Android TV, with nothing but the keys of its remote. */
+async function television() {
+  await settled();
+  adb("install", "-r", oldApk);
+  sh(`monkey -p ${pkg} -c android.intent.category.LEANBACK_LAUNCHER 1`);
+  const p = await page();
+  const s = await invoke(p, "snapshot");
+  console.log(`      ${s.settings.device_name}, files ${s.files}, folders ${s.folders}, camera ${s.camera}, ${await p.evaluate(() => `${innerWidth}x${innerHeight}`)}`);
+  check(s.tv && !s.camera, "it isn't recognised as a TV");
+  await sleep(1500);
+  shot("1-start");
+  ok("starts from the TV's home screen");
+
+  const film = join(work, "film.bin");
+  writeFileSync(film, randomBytes(300_000_000));
+  const sender = start("laptop", "send", film, "--to", (await invoke(p, "code")).text);
+  await p.getByRole("button", { name: "Accept" }).waitFor();
+  await sleep(500);
+  shot("2-offer");
+  await choose(p, "Accept", ["DOWN", "DOWN", "DOWN"]);
+  check((await sender.done) === 0, `sending to the TV failed: ${sender.out}`);
+  check(sh('sha256sum "/sdcard/Download/Hop/film.bin"').startsWith(sha(film)), "the received file differs");
+  await p.getByRole("heading", { name: /Received from/ }).waitFor();
+  await sleep(500);
+  shot("3-received");
+  ok(`laptop to TV, 300 MB, accepted with the remote: ${sender.out.match(/Done.*/)[0]}`);
+
+  await choose(p, "Settings", ["LEFT", "LEFT", "LEFT", "DOWN", "DOWN", "DOWN"]);
+  await p.getByRole("button", { name: /^Appearance/ }).waitFor();
+  shot("4-settings");
+  await choose(p, "This device", ["RIGHT", "UP", "UP", "UP"]);
+  await p.getByLabel("Name others see").waitFor();
+  await choose(p, "name", ["DOWN", "DOWN"]);
+  await sleep(2500);
+  shot("5-name");
+  const keyboard = /mInputShown=true/.test(sh("dumpsys input_method"));
+  check(keyboard, "OK on a text field doesn't open the keyboard");
+  sh("input keyevent BACK");
+  await sleep(1000);
+  sh("input keyevent BACK");
+  await p.getByRole("button", { name: /^Appearance/ }).waitFor();
+  sh("input keyevent BACK");
+  await p.getByRole("heading", { name: "What to send" }).waitFor();
+  ok("settings, text fields and Back work with the remote");
+  await updates(p);
 }
 
 async function main() {
@@ -185,14 +263,26 @@ async function main() {
 
   // The emulator's camera looks at a poster with a Hop code.
   if (process.env.POSTER) {
-    sh(`pm grant ${pkg} android.permission.CAMERA`);
     await p.getByRole("button", { name: "Scan a code" }).click();
+    await until("the question about the camera", 20, () => tap(/text="(?:While using the app|Only this time)"/i));
     await sleep(700);
     shot("3-scanning");
     await p.locator("dialog").getByRole("button", { name: "Apps" }).waitFor();
     shot("3-scanned");
     await back();
     await p.locator("dialog").waitFor({ state: "detached" });
+    // Leaving the scanner is no error, by its button or by Back.
+    for (const leave of [() => p.getByRole("button", { name: "Cancel" }).click({ timeout: 5000 }), back]) {
+      await p.getByRole("button", { name: "Scan a code" }).click();
+      await leave().catch(() => {}); // It may have read the code already.
+      await p.getByText("Point the camera").waitFor({ state: "detached" });
+      await sleep(1000);
+      check(!(await p.getByRole("alert").count()), `leaving the scanner shows ${await p.getByRole("alert").allInnerTexts()}`);
+      if (await p.locator("dialog").count()) {
+        await back();
+        await p.locator("dialog").waitFor({ state: "detached" });
+      }
+    }
     ok(`scans a code ${google ? "with" : "without"} Google Play services`);
   }
 
@@ -268,15 +358,23 @@ async function main() {
   await sleep(500);
   shot("6-history");
   await p.getByRole("button", { name: "Settings" }).click();
+  await sleep(500);
+  shot("6-settings");
+  await p.getByRole("button", { name: /^Appearance/ }).click();
   await p.getByRole("button", { name: "Dark" }).click();
   await p.getByRole("button", { name: "ocean" }).click();
   await sleep(700);
-  shot("6-settings");
+  shot("6-look");
+  await back();
+  await p.getByRole("button", { name: /^Appearance/ }).waitFor();
   await back();
   await p.getByRole("heading", { name: "What to send" }).waitFor();
   ok("history, themes and the back button work");
+  await updates(p);
+}
 
-  // An update appears, downloads, and replaces the app.
+/** An update appears, downloads, and replaces the app. */
+async function updates(p) {
   const before = (await invoke(p, "snapshot")).settings.device_name + (await phone()).slice(0, 80);
   const manifest = JSON.stringify({
     version: newVersion,
@@ -290,13 +388,16 @@ async function main() {
   front();
   await sleep(3000);
   p = await page();
-  await p.locator(':root[data-accent="ocean"][data-shade="dark"]').waitFor();
-  ok("the theme is still there after a restart");
-  await p.getByRole("button", { name: "an update is ready" }).click({ timeout: 120_000 });
-  await p.getByRole("button", { name: "Install", exact: true }).waitFor();
-  await sleep(500);
+  if (!tv) {
+    await p.locator(':root[data-accent="ocean"][data-shade="dark"]').waitFor();
+    ok("the theme is still there after a restart");
+  }
+  const button = p.getByRole("button", { name: "Update", exact: true });
+  await button.waitFor({ timeout: 120_000 });
+  await sleep(700);
   shot("7-update");
-  await p.getByRole("button", { name: "Install", exact: true }).click();
+  if (tv) await choose(p, "Update", ["LEFT", "DOWN", "DOWN", "DOWN", "DOWN", "DOWN"]);
+  else await button.click();
   // The first time, Android wants permission. Hop goes on when that's given.
   await until("the question about installing apps", 20, () => /ManageExternalSources|ManageAppExternalSources/.test(sh("dumpsys activity activities | grep -i resumedactivity")));
   shot("7-permission");
@@ -305,13 +406,7 @@ async function main() {
   await until("the new version", 90, () => {
     if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
     // The first time, Android asks. Press its button like a person would.
-    sh("uiautomator dump /sdcard/ui.xml");
-    const xml = sh("cat /sdcard/ui.xml");
-    const at = xml.match(/text="(?:Update|UPDATE|Install|INSTALL)"[^>]*package="[^"]*packageinstaller"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
-    if (at) {
-      const [x1, y1, x2, y2] = at.slice(1).map(Number);
-      sh(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
-    }
+    tap(/text="(?:Update|Install)"[^>]*package="[^"]*packageinstaller"/i);
     return false;
   });
   server.close();
@@ -328,7 +423,7 @@ async function main() {
 let failed = false;
 try {
   const limit = sleep(15 * 60_000).then(() => { throw new Error("the whole test took too long"); });
-  await Promise.race([main(), limit]);
+  await Promise.race([tv ? television() : main(), limit]);
 } catch (e) {
   failed = true;
   console.log(`FAIL: ${e.message}`);

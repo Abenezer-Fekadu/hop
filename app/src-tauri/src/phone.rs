@@ -20,6 +20,8 @@ pub struct Phone(PluginHandle<Wry>);
 pub struct Device {
     pub name: String,
     pub downloads: PathBuf,
+    #[serde(flatten)]
+    pub abilities: crate::Abilities,
 }
 
 pub fn init() -> TauriPlugin<Wry> {

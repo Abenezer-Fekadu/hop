@@ -104,6 +104,7 @@ async fn main() -> Result<()> {
     let node = Node::start(Config {
         data_dir,
         defaults: settings,
+        platform: std::env::consts::OS.into(),
         network: Network::Normal,
         opener: None,
     })

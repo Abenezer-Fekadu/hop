@@ -5,14 +5,17 @@
   import { hop } from "./state.svelte";
 
   const open = (name: "text" | "apps") => () => (hop.sheet = name);
-  const tiles: { icon: IconName; label: string; act: () => void }[] = [
-    { icon: "photo", label: "Photos", act: () => hop.pick("media") },
-    { icon: "file", label: "Files", act: () => hop.pick("files") },
+  // Many TVs have nothing to choose files with.
+  const tiles: { icon: IconName; label: string; act: () => void }[] = $derived([
+    ...(hop.files ? [
+      { icon: "photo" as const, label: "Photos", act: () => hop.pick("media") },
+      { icon: "file" as const, label: "Files", act: () => hop.pick("files") },
+    ] : []),
     ...(api.apps ? [{ icon: "app" as const, label: "Apps", act: open("apps") }] : []),
-    { icon: "folder", label: "Folder", act: () => hop.pick("folder") },
-    { icon: "music", label: "Music", act: () => hop.pick("audio") },
+    ...(hop.folders ? [{ icon: "folder" as const, label: "Folder", act: () => hop.pick("folder") }] : []),
+    ...(hop.files ? [{ icon: "music" as const, label: "Music", act: () => hop.pick("audio") }] : []),
     { icon: "text", label: "Text", act: open("text") },
-  ];
+  ]);
 </script>
 
 <div class="tiles">

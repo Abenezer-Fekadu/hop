@@ -1,32 +1,49 @@
-/* theme.svelte.ts sets data-accent and data-shade on the root before the first paint. */
+/* theme.svelte.ts sets data-accent and data-shade on the root before the first
+   paint. The previews in the settings set them on themselves. */
 :root {
   color-scheme: light;
-  --bad: #a8321f; --warn: #86590a; --dot: #f2b91d; --round: 18px;
+  --bad: #a8321f; --warn: #86590a; --round: 18px;
   font: 16px/1.45 "Instrument Sans Variable", system-ui, sans-serif;
   color: var(--ink);
   background: var(--paper);
 }
 :root[data-shade="dark"] { color-scheme: dark; --bad: #ff9c87; --warn: #eec063; }
-:root[data-accent="forest"] { --deep: #14734a; --deeper: #0b4a30; --paper: #eef2ec; --card: #fbfcfa; --line: #d3dcd2; --ink: #10231c; --soft: #52655b; --go: #14734a; --on-go: #ffffff; --tint: #dcebe0; }
-:root[data-accent="forest"][data-shade="dark"] { --deep: #235140; --deeper: #152b22; --paper: #0d1713; --card: #15221c; --line: #26382f; --ink: #e6efe8; --soft: #97ab9f; --go: #63d69c; --on-go: #0a1f15; --tint: #1b3328; }
-:root[data-accent="ocean"] { --deep: #14629c; --deeper: #0c3f68; --paper: #edf2f6; --card: #fbfdfe; --line: #d0dbe4; --ink: #0f2130; --soft: #4d6373; --go: #14629c; --on-go: #ffffff; --tint: #d9e8f4; }
-:root[data-accent="ocean"][data-shade="dark"] { --deep: #1f4a68; --deeper: #132938; --paper: #0c151c; --card: #14212b; --line: #253846; --ink: #e4edf4; --soft: #94a9b8; --go: #6dbbf0; --on-go: #07202f; --tint: #193042; }
-:root[data-accent="plum"] { --deep: #8a3a8c; --deeper: #58215b; --paper: #f4eff4; --card: #fefcfe; --line: #e0d3e0; --ink: #291a2b; --soft: #6b5a6d; --go: #8a3a8c; --on-go: #ffffff; --tint: #f0dff0; }
-:root[data-accent="plum"][data-shade="dark"] { --deep: #553258; --deeper: #2c1b2f; --paper: #171018; --card: #231a25; --line: #3c2d3f; --ink: #f0e6f1; --soft: #b09fb3; --go: #e39ee5; --on-go: #2e0f30; --tint: #38233b; }
-:root[data-accent="clay"] { --deep: #a8481c; --deeper: #702d0e; --paper: #f6f0eb; --card: #fffdfb; --line: #e5d7cb; --ink: #2b1d14; --soft: #6f5c4f; --go: #a8481c; --on-go: #ffffff; --tint: #f6e2d5; }
-:root[data-accent="clay"][data-shade="dark"] { --deep: #5e3620; --deeper: #2f1d13; --paper: #17110d; --card: #241b15; --line: #3f3026; --ink: #f3e9e2; --soft: #b7a397; --go: #f5a274; --on-go: #36160a; --tint: #3c2618; }
-:root[data-accent="teal"] { --deep: #0b6e75; --deeper: #07474c; --paper: #ebf3f3; --card: #fafdfd; --line: #cbdddd; --ink: #0c2527; --soft: #4a6466; --go: #0b6e75; --on-go: #ffffff; --tint: #d5ebec; }
-:root[data-accent="teal"][data-shade="dark"] { --deep: #1b4f54; --deeper: #112c2f; --paper: #0b1617; --card: #132324; --line: #233b3d; --ink: #e2efef; --soft: #92adaf; --go: #5fd3dc; --on-go: #04262a; --tint: #17363a; }
-:root[data-accent="indigo"] { --deep: #4a4fc4; --deeper: #2e3286; --paper: #f0f0f8; --card: #fcfcff; --line: #d6d7ea; --ink: #191a33; --soft: #595b78; --go: #4a4fc4; --on-go: #ffffff; --tint: #e2e3f7; }
-:root[data-accent="indigo"][data-shade="dark"] { --deep: #363a80; --deeper: #1d1f42; --paper: #101120; --card: #1a1c30; --line: #2f3250; --ink: #e8e8f6; --soft: #a0a2c0; --go: #a9adff; --on-go: #12143f; --tint: #282b50; }
-:root[data-accent="rose"] { --deep: #b32d5b; --deeper: #771a3b; --paper: #f7eff1; --card: #fffcfd; --line: #e8d3d9; --ink: #2e151d; --soft: #735762; --go: #b32d5b; --on-go: #ffffff; --tint: #f8dfe7; }
-:root[data-accent="rose"][data-shade="dark"] { --deep: #66273f; --deeper: #331621; --paper: #180f12; --card: #26181d; --line: #432b34; --ink: #f5e7eb; --soft: #bb9fa8; --go: #ff9dbb; --on-go: #3d0a1d; --tint: #42222e; }
-:root[data-accent="cherry"] { --deep: #b3261e; --deeper: #771510; --paper: #f7efee; --card: #fffcfc; --line: #ead4d2; --ink: #2e1413; --soft: #735857; --go: #b3261e; --on-go: #ffffff; --tint: #f9dfdd; }
-:root[data-accent="cherry"][data-shade="dark"] { --deep: #672925; --deeper: #341715; --paper: #180f0e; --card: #271918; --line: #442c2a; --ink: #f6e7e6; --soft: #bca09e; --go: #ff9f97; --on-go: #3f0b08; --tint: #432320; }
-:root[data-accent="amber"] { --deep: #855800; --deeper: #573900; --paper: #f6f2e7; --card: #fffdf7; --line: #e3dac3; --ink: #282008; --soft: #685e45; --go: #855800; --on-go: #ffffff; --tint: #f4e7c4; }
-:root[data-accent="amber"][data-shade="dark"] { --deep: #57430f; --deeper: #2c2309; --paper: #16130b; --card: #231e12; --line: #3e3622; --ink: #f2ecdc; --soft: #b4aa90; --go: #f0c04a; --on-go: #2e2100; --tint: #3a3014; }
-:root[data-accent="graphite"] { --deep: #46505a; --deeper: #2b323a; --paper: #f0f1f2; --card: #fcfcfd; --line: #d6d9dc; --ink: #181b1f; --soft: #596069; --go: #46505a; --on-go: #ffffff; --tint: #e2e5e9; }
-:root[data-accent="graphite"][data-shade="dark"] { --deep: #3c444d; --deeper: #20252b; --paper: #101214; --card: #1a1d20; --line: #30353a; --ink: #e8eaec; --soft: #a1a8af; --go: #c2ccd6; --on-go: #161b20; --tint: #2a3037; }
+[data-accent] { --dot: #f2b91d; --glow: var(--tint); }
+/* Two colors that run into each other, with a ball of their own. */
+[data-accent="sunset"] { --dot: #ffc04d; --deep: #a93c27; --deeper: #5d1f57; --paper: #faf0ec; --card: #fffcfa; --line: #ecd6cd; --ink: #2f171c; --soft: #75565a; --go: #b0402b; --on-go: #ffffff; --tint: #fbe0d3; --glow: #f0dcef; }
+[data-accent="sunset"][data-shade="dark"] { --deep: #6a2c2c; --deeper: #2e1532; --paper: #170f15; --card: #241820; --line: #422c38; --ink: #f7e8e6; --soft: #bea1a5; --go: #ff9f7d; --on-go: #3b1206; --tint: #472520; --glow: #37203c; }
+[data-accent="aurora"] { --dot: #8cf0b0; --deep: #0c6b6c; --deeper: #382a78; --paper: #edf4f4; --card: #fbfefe; --line: #cedfe0; --ink: #122330; --soft: #4d6470; --go: #0c6f70; --on-go: #ffffff; --tint: #d4eeea; --glow: #e1def5; }
+[data-accent="aurora"][data-shade="dark"] { --deep: #17504f; --deeper: #221a4a; --paper: #0c1319; --card: #141f27; --line: #263841; --ink: #e3f0f0; --soft: #96adb4; --go: #66dcc0; --on-go: #04281f; --tint: #17383a; --glow: #262045; }
+[data-accent="blossom"] { --dot: #ffc9de; --deep: #a8336f; --deeper: #5a2a86; --paper: #f8f0f6; --card: #fffcfe; --line: #ead5e4; --ink: #2c1730; --soft: #70566f; --go: #a8336f; --on-go: #ffffff; --tint: #f9deec; --glow: #e7ddf6; }
+[data-accent="blossom"][data-shade="dark"] { --deep: #5f2749; --deeper: #2c1a4b; --paper: #160f1a; --card: #221828; --line: #3e2c47; --ink: #f4e7f3; --soft: #b8a0b8; --go: #ffa3d0; --on-go: #3d0a26; --tint: #45213a; --glow: #2d2047; }
+[data-accent="midnight"] { --dot: #dfe7ff; --deep: #2f3f8f; --deeper: #121b4a; --paper: #eef1f8; --card: #fcfdff; --line: #d3daea; --ink: #131a33; --soft: #545d7a; --go: #33459c; --on-go: #ffffff; --tint: #dfe5f7; --glow: #dcecf6; }
+[data-accent="midnight"][data-shade="dark"] { --deep: #23306e; --deeper: #0e1435; --paper: #080b18; --card: #111629; --line: #242c4a; --ink: #e6eaf8; --soft: #99a3c2; --go: #9db4ff; --on-go: #0a1540; --tint: #1c2650; --glow: #12304a; }
+[data-accent="coffee"] { --dot: #f0b660; --deep: #7a4a2a; --deeper: #3a2015; --paper: #f7f1e8; --card: #fffdf8; --line: #e6d9c5; --ink: #2a1d13; --soft: #6d5b4a; --go: #7d4a29; --on-go: #ffffff; --tint: #f1e2cc; --glow: #e6ecd9; }
+[data-accent="coffee"][data-shade="dark"] { --deep: #4d3222; --deeper: #231610; --paper: #14100c; --card: #211a14; --line: #3b3026; --ink: #f2e9dd; --soft: #b5a491; --go: #e6b184; --on-go: #311a09; --tint: #3a2a1c; --glow: #26301f; }
+[data-accent="citrus"] { --dot: #ffd52e; --deep: #466d10; --deeper: #1f5a3c; --paper: #f4f7e9; --card: #fefff9; --line: #dbe4c6; --ink: #1c2710; --soft: #596646; --go: #48700f; --on-go: #ffffff; --tint: #e6f1c6; --glow: #fdf0c4; }
+[data-accent="citrus"][data-shade="dark"] { --deep: #35520f; --deeper: #143525; --paper: #10150b; --card: #1a2113; --line: #303b22; --ink: #ecf3df; --soft: #a5b291; --go: #b9e05c; --on-go: #1c2a03; --tint: #2b3a14; --glow: #38330f; }
+[data-accent="forest"] { --deep: #14734a; --deeper: #0b4a30; --paper: #eef2ec; --card: #fbfcfa; --line: #d3dcd2; --ink: #10231c; --soft: #52655b; --go: #14734a; --on-go: #ffffff; --tint: #dcebe0; }
+[data-accent="forest"][data-shade="dark"] { --deep: #235140; --deeper: #152b22; --paper: #0d1713; --card: #15221c; --line: #26382f; --ink: #e6efe8; --soft: #97ab9f; --go: #63d69c; --on-go: #0a1f15; --tint: #1b3328; }
+[data-accent="ocean"] { --deep: #14629c; --deeper: #0c3f68; --paper: #edf2f6; --card: #fbfdfe; --line: #d0dbe4; --ink: #0f2130; --soft: #4d6373; --go: #14629c; --on-go: #ffffff; --tint: #d9e8f4; }
+[data-accent="ocean"][data-shade="dark"] { --deep: #1f4a68; --deeper: #132938; --paper: #0c151c; --card: #14212b; --line: #253846; --ink: #e4edf4; --soft: #94a9b8; --go: #6dbbf0; --on-go: #07202f; --tint: #193042; }
+[data-accent="plum"] { --deep: #8a3a8c; --deeper: #58215b; --paper: #f4eff4; --card: #fefcfe; --line: #e0d3e0; --ink: #291a2b; --soft: #6b5a6d; --go: #8a3a8c; --on-go: #ffffff; --tint: #f0dff0; }
+[data-accent="plum"][data-shade="dark"] { --deep: #553258; --deeper: #2c1b2f; --paper: #171018; --card: #231a25; --line: #3c2d3f; --ink: #f0e6f1; --soft: #b09fb3; --go: #e39ee5; --on-go: #2e0f30; --tint: #38233b; }
+[data-accent="clay"] { --deep: #a8481c; --deeper: #702d0e; --paper: #f6f0eb; --card: #fffdfb; --line: #e5d7cb; --ink: #2b1d14; --soft: #6f5c4f; --go: #a8481c; --on-go: #ffffff; --tint: #f6e2d5; }
+[data-accent="clay"][data-shade="dark"] { --deep: #5e3620; --deeper: #2f1d13; --paper: #17110d; --card: #241b15; --line: #3f3026; --ink: #f3e9e2; --soft: #b7a397; --go: #f5a274; --on-go: #36160a; --tint: #3c2618; }
+[data-accent="teal"] { --deep: #0b6e75; --deeper: #07474c; --paper: #ebf3f3; --card: #fafdfd; --line: #cbdddd; --ink: #0c2527; --soft: #4a6466; --go: #0b6e75; --on-go: #ffffff; --tint: #d5ebec; }
+[data-accent="teal"][data-shade="dark"] { --deep: #1b4f54; --deeper: #112c2f; --paper: #0b1617; --card: #132324; --line: #233b3d; --ink: #e2efef; --soft: #92adaf; --go: #5fd3dc; --on-go: #04262a; --tint: #17363a; }
+[data-accent="indigo"] { --deep: #4a4fc4; --deeper: #2e3286; --paper: #f0f0f8; --card: #fcfcff; --line: #d6d7ea; --ink: #191a33; --soft: #595b78; --go: #4a4fc4; --on-go: #ffffff; --tint: #e2e3f7; }
+[data-accent="indigo"][data-shade="dark"] { --deep: #363a80; --deeper: #1d1f42; --paper: #101120; --card: #1a1c30; --line: #2f3250; --ink: #e8e8f6; --soft: #a0a2c0; --go: #a9adff; --on-go: #12143f; --tint: #282b50; }
+[data-accent="rose"] { --deep: #b32d5b; --deeper: #771a3b; --paper: #f7eff1; --card: #fffcfd; --line: #e8d3d9; --ink: #2e151d; --soft: #735762; --go: #b32d5b; --on-go: #ffffff; --tint: #f8dfe7; }
+[data-accent="rose"][data-shade="dark"] { --deep: #66273f; --deeper: #331621; --paper: #180f12; --card: #26181d; --line: #432b34; --ink: #f5e7eb; --soft: #bb9fa8; --go: #ff9dbb; --on-go: #3d0a1d; --tint: #42222e; }
+[data-accent="cherry"] { --deep: #b3261e; --deeper: #771510; --paper: #f7efee; --card: #fffcfc; --line: #ead4d2; --ink: #2e1413; --soft: #735857; --go: #b3261e; --on-go: #ffffff; --tint: #f9dfdd; }
+[data-accent="cherry"][data-shade="dark"] { --deep: #672925; --deeper: #341715; --paper: #180f0e; --card: #271918; --line: #442c2a; --ink: #f6e7e6; --soft: #bca09e; --go: #ff9f97; --on-go: #3f0b08; --tint: #432320; }
+[data-accent="amber"] { --deep: #855800; --deeper: #573900; --paper: #f6f2e7; --card: #fffdf7; --line: #e3dac3; --ink: #282008; --soft: #685e45; --go: #855800; --on-go: #ffffff; --tint: #f4e7c4; }
+[data-accent="amber"][data-shade="dark"] { --deep: #57430f; --deeper: #2c2309; --paper: #16130b; --card: #231e12; --line: #3e3622; --ink: #f2ecdc; --soft: #b4aa90; --go: #f0c04a; --on-go: #2e2100; --tint: #3a3014; }
+[data-accent="graphite"] { --deep: #46505a; --deeper: #2b323a; --paper: #f0f1f2; --card: #fcfcfd; --line: #d6d9dc; --ink: #181b1f; --soft: #596069; --go: #46505a; --on-go: #ffffff; --tint: #e2e5e9; }
+[data-accent="graphite"][data-shade="dark"] { --deep: #3c444d; --deeper: #20252b; --paper: #101214; --card: #1a1d20; --line: #30353a; --ink: #e8eaec; --soft: #a1a8af; --go: #c2ccd6; --on-go: #161b20; --tint: #2a3037; }
+/* For screens that switch black pixels off. */
+[data-accent][data-shade="dark"][data-black] { --paper: #000000; --card: #0e1012; --line: #2a2d31; }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 body { margin: 0; -webkit-user-select: none; user-select: none; }
 h1, h2, p { margin: 0; }
@@ -72,3 +89,6 @@ h1 { margin: 0; font-size: 1.625rem; font-weight: 650; letter-spacing: -0.02em; 
 .page { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 640px; margin: 0 auto; }
 /* What stands in the middle of a header's arcs. */
 .stamp { position: absolute; translate: -50% -50%; width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; background: var(--dot); color: #2a1d00; }
+/* From across the room, it has to be clear where the remote is. */
+.tv :is(button, input, textarea):focus { outline: 4px solid var(--dot); outline-offset: 3px; }
+.tv button:focus { transform: scale(1.03); }

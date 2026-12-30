@@ -1,6 +1,6 @@
 # Hop
 
-Send photos, files, folders, apps and text between Windows, Linux, macOS and Android. Direct when possible, encrypted always, no account.
+Send photos, files, folders, apps and text between Windows, Linux, macOS, Android and Android TV. Direct when possible, encrypted always, no account.
 
 ![Sending photos from a laptop to a phone](docs/screenshot.png)
 
@@ -12,7 +12,7 @@ From the [latest release](https://github.com/Abenezer-Fekadu/hop/releases/latest
 |---|---|
 | Windows | `Hop-windows-setup.exe` |
 | Linux | `Hop-linux.deb` (Debian, Ubuntu) or `Hop-linux.AppImage` (all others, such as Arch and Manjaro) |
-| Android 8 or newer | `Hop-android.apk` |
+| Android 8 or newer, phones and TVs | `Hop-android.apk` |
 
 Installed copies find new versions themselves and ask before installing. There is no macOS release yet, so build it from source.
 
@@ -72,7 +72,7 @@ cargo build --release -p hop-cli && sudo scripts/lan-test.sh
 
 The second one needs Linux. It creates two isolated virtual devices and tests discovery, the number check, speed, and a 25-second outage in the middle of a transfer.
 
-CI also runs `scripts/android-test.mjs`, which drives the Android app on emulators: sharing, receiving, pausing and updating itself.
+CI also runs `scripts/android-test.mjs`, which drives the Android app on emulators: sharing, receiving, pausing and updating itself, and on a TV with the keys of its remote.
 
 ## Release it
 

@@ -57,6 +57,8 @@ pub struct Config {
     /// Used on first start, before the user has changed anything.
     pub defaults: Settings,
     pub network: Network,
+    /// The kind of device, as others are told: the system, or "androidtv".
+    pub platform: String,
     /// Opens the `uri` of [`Shared`] entries. Needed on Android, where picked
     /// files are handles rather than paths.
     pub opener: Option<Opener>,
@@ -245,6 +247,7 @@ struct Session {
 }
 
 struct Inner {
+    platform: String,
     data_dir: PathBuf,
     store: Store,
     endpoint: Endpoint,
@@ -326,7 +329,7 @@ impl Node {
 
         let mdns = if config.network == Network::Normal {
             // Discovery is a convenience: without it, Hop codes still work.
-            let label = discovery::label(std::env::consts::OS, &settings.device_name);
+            let label = discovery::label(&config.platform, &settings.device_name);
             match NamedMdns::new(endpoint.id(), label, settings.discoverable) {
                 Ok(mdns) => {
                     if let Ok(services) = endpoint.address_lookup() {
@@ -356,7 +359,7 @@ impl Node {
                 let me = beacon::Who {
                     id: endpoint.id(),
                     port,
-                    platform: std::env::consts::OS.into(),
+                    platform: config.platform.clone(),
                     name: discovery::short(&settings.device_name).into(),
                     ips: Vec::new(),
                 };
@@ -369,6 +372,7 @@ impl Node {
 
         let node = Self(Arc::new(Inner {
             data_dir: config.data_dir,
+            platform: config.platform,
             store,
             endpoint,
             mdns,
@@ -752,7 +756,7 @@ impl Node {
         Hello {
             version: proto::VERSION,
             name: self.settings().device_name,
-            platform: std::env::consts::OS.into(),
+            platform: self.0.platform.clone(),
             value,
             compare,
         }

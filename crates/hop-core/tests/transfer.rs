@@ -32,6 +32,7 @@ impl Dev {
                 download_dir: downloads,
                 ..Default::default()
             },
+            platform: std::env::consts::OS.into(),
             network: Network::Loopback,
             opener: Some(std::sync::Arc::new(|uri| {
                 fs::File::open(uri.trim_start_matches("test:"))

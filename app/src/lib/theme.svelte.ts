@@ -1,11 +1,14 @@
 import { api } from "./api";
 
-export const accents = ["forest", "teal", "ocean", "indigo", "plum", "rose", "cherry", "clay", "amber", "graphite"] as const;
+/** Themes of two colors, and of one. */
+export const blends = ["sunset", "aurora", "blossom", "midnight", "coffee", "citrus"] as const;
+export const plain = ["forest", "teal", "ocean", "indigo", "plum", "rose", "cherry", "clay", "amber", "graphite"] as const;
+const accents = [...plain, ...blends] as const;
 export type Accent = (typeof accents)[number];
-export type Mode = "system" | "light" | "dark";
+export type Mode = "system" | "light" | "dark" | "black";
 
 const system = matchMedia("(prefers-color-scheme: dark)");
-const modes = ["system", "light", "dark"] as const;
+const modes = ["system", "light", "dark", "black"] as const;
 // Read before the first paint. Hop's own settings, which arrive later, decide.
 const stored = <T extends string>(key: string, options: readonly T[]): T => {
   const got = localStorage.getItem(key) as T;
@@ -32,11 +35,15 @@ class Theme {
     return mode && accent ? null : { mode: this.mode, accent: this.accent };
   }
 
+  dark = $state(false);
+
   apply() {
-    const dark = this.mode === "system" ? system.matches : this.mode === "dark";
+    const dark = this.mode === "system" ? system.matches : this.mode !== "light";
+    this.dark = dark;
     const root = document.documentElement;
     root.dataset.accent = this.accent;
     root.dataset.shade = dark ? "dark" : "light";
+    root.toggleAttribute("data-black", this.mode === "black");
     void api.appearance(getComputedStyle(root).getPropertyValue("--paper").trim(), dark).catch(() => {});
   }
 }

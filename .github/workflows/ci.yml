@@ -36,13 +36,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 35]
+        include:
+          - { api: 34, target: google_apis, profile: pixel_6 }
+          - { api: 35, target: google_apis, profile: pixel_6 }
+          - { api: 36, target: android-tv, profile: tv_1080p, tv: "1" }
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       HOP_UPDATE_URL: http://10.0.2.2:8787/latest.json
       SHOTS_IN_LOG: "1"
       POSTER: "1"
+      TV: ${{ matrix.tv }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -91,8 +95,8 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           arch: x86_64
-          target: google_apis
-          profile: pixel_6
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.profile }}
           ram-size: 4096M
           disk-size: 6G
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back virtualscene
@@ -101,4 +105,4 @@ jobs:
           script: node scripts/android-test.mjs "$RUNNER_TEMP/old.apk" "$RUNNER_TEMP/new.apk" 0.99.0 "$RUNNER_TEMP/shots"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "android-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }
+        with: { name: "${{ matrix.target }}-${{ matrix.api }}", path: "${{ runner.temp }}/shots" }

@@ -16,14 +16,18 @@
   import { hop, type Tab } from "./lib/state.svelte";
   import TextSheet from "./lib/TextSheet.svelte";
   import Trouble from "./lib/Trouble.svelte";
+  import Update from "./lib/Update.svelte";
   import WhatSheet from "./lib/WhatSheet.svelte";
 
   const tabs: [Tab, string][] = [["send", "Send"], ["history", "History"], ["settings", "Settings"]];
   let page = $state<HTMLElement>();
   let moved = $state(false);
+  let dock = $state(0);
+  const seize = (e: HTMLElement) => { if (hop.tv) e.focus(); };
   function go(tab: Tab) {
     moved = true;
     hop.tab = tab;
+    hop.section = null;
   }
   function close() {
     hop.sheet = null;
@@ -33,19 +37,22 @@
 
   // The phone's back button closes what is open, then returns to Send, then
   // leaves. One history entry stands for "something is open".
-  const deep = $derived(hop.tab !== "send" || hop.sheet !== null);
+  const deep = $derived(hop.tab !== "send" || hop.sheet !== null || hop.stopScan !== null);
   $effect(() => {
     if (deep && !history.state?.deep) history.pushState({ deep: true }, "");
     else if (!deep && history.state?.deep) history.back();
   });
   function back() {
     if (!deep || history.state?.deep) return;
-    if (hop.sheet) close();
+    if (hop.stopScan) hop.stopScan();
+    else if (hop.sheet) close();
+    else if (hop.tab === "settings" && hop.section) hop.section = null;
     else hop.tab = "send";
     if (deep) history.pushState({ deep: true }, "");
   }
   $effect(() => {
     void hop.tab;
+    void hop.section;
     page?.scrollTo(0, 0);
   });
   // A new transfer appears at the top, so that is where to look.
@@ -56,7 +63,15 @@
 
 <svelte:window onpopstate={back} />
 
-<div class={["shell", { dragging: hop.dragging }]}>
+<div class={["shell", { dragging: hop.dragging }]} style:--dock="{dock}px">
+  <div class="dock" bind:clientHeight={dock}>
+  {#if hop.notice}
+    <section class="alert notice" role="alert" transition:slide={quick()}>
+      <span>{hop.notice}</span>
+      <button {@attach seize} onclick={() => (hop.notice = "")}>OK</button>
+    </section>
+  {/if}
+  <Update />
   <nav aria-label="Main" style:--at={tabs.findIndex(([tab]) => tab === hop.tab)}>
     <span class="logo">
       <svg viewBox="0 0 40 24" width="40" height="24" aria-hidden="true">
@@ -76,18 +91,13 @@
       {/each}
     </div>
   </nav>
+  </div>
 
   <main bind:this={page}>
     {#if hop.startError}
       <section class="alert" role="alert">
         <strong>{hop.startError.message}</strong>
         <span>{hop.startError.hint} <span class="soft">{hop.startError.code}</span></span>
-      </section>
-    {/if}
-    {#if hop.notice}
-      <section class="alert" role="alert" transition:slide={quick()}>
-        <span>{hop.notice}</span>
-        <button class="plain" onclick={() => (hop.notice = "")}>Dismiss</button>
       </section>
     {/if}
 
@@ -120,19 +130,22 @@
 <style>
   .shell {
     position: relative; height: 100vh; height: 100dvh; display: flex;
-    background: radial-gradient(70% 45% at 100% 38%, var(--tint), transparent), radial-gradient(80% 45% at 0% 92%, var(--tint), transparent), var(--paper);
+    background: radial-gradient(70% 45% at 100% 38%, var(--tint), transparent), radial-gradient(80% 45% at 0% 92%, var(--glow), transparent), var(--paper);
   }
   .dragging { box-shadow: inset 0 0 0 3px var(--go); }
   main {
     flex: 1; min-width: 0; overflow: hidden auto;
-    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(112px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(var(--dock) + 30px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
   .view, .columns { display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); align-content: start; }
   .view { max-width: 960px; margin: 0 auto; }
 
   /* Floats above the page, which scrolls on behind it. */
+  .dock {
+    position: absolute; z-index: 1; bottom: calc(14px + env(safe-area-inset-bottom)); left: 50%; translate: -50%; width: min(400px, calc(100% - 32px));
+    display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr);
+  }
   nav {
-    position: absolute; z-index: 1; bottom: calc(14px + env(safe-area-inset-bottom)); left: 50%; translate: -50%; width: min(360px, calc(100% - 32px));
     padding: 6px; border-radius: 30px; color: #fff; background: radial-gradient(120% 200% at 50% 0%, var(--deep), var(--deeper));
     box-shadow: 0 10px 28px -8px rgb(0 0 0 / 0.45), inset 0 0 0 1px rgb(255 255 255 / 0.09);
   }
@@ -161,9 +174,15 @@
 
   @media (min-width: 720px) {
     main { padding: 24px 28px 40px 20px; }
+    /* Some TVs cut off the edges of the picture. */
+    :global(.tv) main { padding: 32px 52px 48px 26px; }
+    :global(.tv) .dock { margin: 27px 0 27px 40px; }
     .columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
+    .dock { position: static; translate: none; width: 188px; flex: none; margin: 14px 0 14px 14px; grid-template-rows: minmax(0, 1fr) auto; }
+    .dock :global(.update) { order: 1; }
+    .notice { position: fixed; z-index: 2; right: 24px; bottom: 24px; width: min(440px, 60vw); }
     nav {
-      position: static; translate: none; width: 188px; flex: none; margin: 14px 0 14px 14px; padding: 22px 12px;
+      padding: 22px 12px;
       border-radius: 28px; box-shadow: none; background: radial-gradient(160% 80% at 0% 100%, var(--deep), var(--deeper));
     }
     .logo { display: flex; margin: 0 0 22px 8px; }
@@ -187,4 +206,6 @@
     margin: 0 auto; padding: 12px 16px; border-radius: var(--round); background: var(--card); border: 1px solid var(--bad);
   }
   main > .alert { margin-bottom: 20px; }
+  .notice { margin: 0; flex-wrap: nowrap; padding: 10px 10px 10px 16px; border-width: 2px; box-shadow: 0 10px 28px -8px rgb(0 0 0 / 0.45); overflow-wrap: anywhere; }
+  .notice span { min-width: 0; }
 </style>

@@ -53,6 +53,7 @@ export function simulated(): Api {
     onDrop: async () => {},
     snapshot: async () => ({
       settings: { ...settings }, nearby: devices, known, history, platform, version: "0.2.0",
+      tv: params.has("tv"), files: !params.has("tv"), folders: !params.has("tv"), camera: platform === "android" && !params.has("tv"),
       id: "2d5edb687e41c0", addresses: ["192.168.1.40:52011"],
     }),
     pick: async (kind) =>
@@ -64,7 +65,7 @@ export function simulated(): Api {
       pick: async (ids) => ids.map((id) => ({ kind: "shared", entries: [{ uri: `package:${id}`, path: `${id} 4.2.apk`, size: 48e6, dir: false }] })),
     } : null,
     onShared: async () => {},
-    scan: platform === "android" ? (stop) => stop.then(() => null) : null,
+    scan: (stop) => stop.then(() => null),
     checkUpdate: async () => (params.has("update") ? { version: "0.3.0", notes: "" } : null),
     downloadUpdate: async (progress) => { for (let i = 1; i <= 10; i++) { await sleep(60); progress(i, 10); } },
     installUpdate: async () => { throw { code: "HOP-UPD-1", message: "Hop couldn't update itself", hint: "This is a simulation." }; },

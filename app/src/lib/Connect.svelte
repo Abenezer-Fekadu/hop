@@ -17,9 +17,9 @@
     sendToCode(theirs);
   }
   function scan() {
-    // The dialog would cover the camera, so it closes first.
-    onclose();
+    // The dialog would cover the camera.
     void scanAndSend();
+    onclose();
   }
   async function copy() {
     await navigator.clipboard.writeText(mine!.text);
@@ -32,18 +32,18 @@
     <h2>To receive, share your code</h2>
     {#if mine}
       <img class="qr" alt="Your Hop code as a QR code" src="data:image/svg+xml,{encodeURIComponent(mine.svg)}" />
-      <button onclick={copy}>{copied ? "Copied" : "Copy my code"}</button>
+      {#if !hop.tv}<button onclick={copy}>{copied ? "Copied" : "Copy my code"}</button>{/if}
     {:else}<p class="soft">{failed || "Making your code"}</p>{/if}
-    {#if api.scan}
+    {#if hop.camera}
       <div class="stack to">
         <h2>To send, scan their code</h2>
         <button class="go" onclick={scan}>Scan with the camera</button>
       </div>
     {/if}
     <form class="stack to" onsubmit={send}>
-      <label for="theirs"><h2>{api.scan ? "Or paste it" : "To send, paste their code"}</h2></label>
+      <label for="theirs"><h2>{hop.camera ? "Or paste it" : "To send, paste their code"}</h2></label>
       <input id="theirs" bind:value={theirs} placeholder="hop1…" autocomplete="off" spellcheck="false" />
-      <button class={{ go: !api.scan }} disabled={!theirs.trim()}>{hop.tray.length ? "Send" : "Choose what to send"}</button>
+      <button class={{ go: !hop.camera }} disabled={!theirs.trim()}>{hop.tray.length ? "Send" : "Choose what to send"}</button>
     </form>
   </div>
 </Sheet>

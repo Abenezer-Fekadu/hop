@@ -1,7 +1,6 @@
 <script lang="ts">
   import { flip } from "svelte/animate";
   import { fly, scale } from "svelte/transition";
-  import { api } from "./api";
   import DeviceIcon from "./DeviceIcon.svelte";
   import Icon from "./Icon.svelte";
   import { grow, move, rise } from "./motion";
@@ -50,7 +49,7 @@
     </div>
   {/if}
   <div class="row">
-    {#if api.scan}<button onclick={scanAndSend}><Icon name="scan" size={20} />Scan a code</button>{/if}
+    {#if hop.camera}<button onclick={scanAndSend}><Icon name="scan" size={20} />Scan a code</button>{/if}
     <button onclick={() => (hop.sheet = "code")}>Use a Hop code</button>
     <button class="plain" onclick={() => (hop.sheet = "trouble")}>Can't see it?</button>
   </div>
@@ -73,7 +72,7 @@
   .who { flex: 1; min-width: 0; display: grid; }
   .who .small { font-weight: 400; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .star { color: var(--dot); }
+  .star { color: var(--go); }
   .tick { width: 28px; height: 28px; border-radius: 50%; border: 1.5px solid var(--soft); display: grid; place-items: center; }
   [aria-pressed="true"] .tick { background: var(--go); border-color: var(--go); color: var(--on-go); }
   .none { border-radius: var(--round); background: var(--tint); display: grid; justify-items: center; text-align: center; gap: 2px; padding: 24px 20px; }

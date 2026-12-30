@@ -13,8 +13,8 @@
   let { t }: { t: Transfer } = $props();
   const at = Tween.of(() => share(t), { duration: () => (prefersReducedMotion.current ? 0 : 220) });
   const moving = $derived(t.phase === "active" && !onHold(t));
-  const from = $derived(t.sending ? hop.platform : (t.peer?.platform ?? ""));
-  const to = $derived(t.sending ? (t.peer?.platform ?? "") : hop.platform);
+  const from = $derived(t.sending ? hop.kind : (t.peer?.platform ?? ""));
+  const to = $derived(t.sending ? (t.peer?.platform ?? "") : hop.kind);
   const arc = "M44 118C90 14 270 14 316 118";
   // The same curve as a formula, for whatever rides on it.
   const point = (u: number) => {

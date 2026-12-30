@@ -143,7 +143,19 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
     val out = JSObject()
     out.put("name", if (name.isNullOrBlank()) Build.MODEL else name)
     out.put("downloads", folder.path)
+    val pm = activity.packageManager
+    val tv = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    out.put("tv", tv)
+    out.put("files", !tv || canChoose(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")))
+    out.put("folders", !tv || canChoose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)))
+    out.put("camera", pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
     invoke.resolve(out)
+  }
+
+  /** TVs often lack the system's file picker and only have a stand-in that says so. */
+  private fun canChoose(intent: Intent): Boolean {
+    val found = intent.resolveActivity(activity.packageManager)?.packageName ?: return false
+    return !found.contains("stub", ignoreCase = true)
   }
 
   // ---- Choosing what to send ----
@@ -219,9 +231,11 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun apps(invoke: Invoke) = background(invoke) {
     val pm = activity.packageManager
-    val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    // TVs start some of their apps from a list of their own.
+    val launch = listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
+      .map { Intent(Intent.ACTION_MAIN).addCategory(it) }
     val list = JSArray()
-    pm.queryIntentActivities(launch, 0).map { it.activityInfo.packageName }.distinct().map(::app)
+    launch.flatMap { pm.queryIntentActivities(it, 0) }.map { it.activityInfo.packageName }.distinct().map(::app)
       .filter { it.info.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
       .sortedBy { it.label.lowercase() }
       .forEach {

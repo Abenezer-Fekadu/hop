@@ -16,7 +16,7 @@
 {#if s}
   <Hero title={s.discoverable ? "Ready to receive" : "Hidden"} center quiet={!s.discoverable}>
     {#snippet scene()}
-      <span class="me"><DeviceIcon platform={hop.platform} size={28} /></span>
+      <span class="me"><DeviceIcon platform={hop.kind} size={28} /></span>
       {#each around as d, i (d.id)}
         <span class="other" style:left="{places[i]![0]}px" style:top="{places[i]![1]}px" in:scale={grow()} out:scale={grow()}><DeviceIcon platform={d.platform} size={20} /></span>
       {/each}

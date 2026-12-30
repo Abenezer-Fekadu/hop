@@ -2,21 +2,14 @@
   import { api } from "./api";
   import { hop } from "./state.svelte";
 
-  let stop = $state<(() => void) | null>(null);
-
-  /** Resolves with the code, or null if the user went back. */
-  async function scanCode(): Promise<string | null> {
-    try {
-      return await api.scan!(new Promise((r) => (stop = r)));
-    } finally {
-      stop = null;
-    }
-  }
-
   export const scanAndSend = () =>
     hop.try(async () => {
-      const code = await scanCode();
-      if (code) sendToCode(code);
+      try {
+        const code = await api.scan(new Promise((r) => (hop.stopScan = r)));
+        if (code) sendToCode(code);
+      } finally {
+        hop.stopScan = null;
+      }
     });
 
   /** Sends what is ready, or asks for something to send. */
@@ -27,11 +20,11 @@
   }
 </script>
 
-{#if stop}
+{#if hop.stopScan}
   <div class="scanner">
     <p>Point the camera at the other device's Hop code</p>
     <div class="frame"></div>
-    <button onclick={stop}>Cancel</button>
+    <button onclick={() => hop.stopScan?.()}>Cancel</button>
   </div>
 {/if}
 
