@@ -36,20 +36,18 @@
   void hop.start();
 
   // The phone's back button closes what is open, then returns to Send, then
-  // leaves. One history entry stands for "something is open".
-  const deep = $derived(hop.tab !== "send" || hop.sheet !== null || hop.stopScan !== null);
-  $effect(() => {
-    if (deep && !history.state?.deep) history.pushState({ deep: true }, "");
-    else if (!deep && history.state?.deep) history.back();
+  // leaves. MainActivity.kt asks here first. The browser's history can't do
+  // this: Android skips entries that no tap has made.
+  Object.assign(window, {
+    hopBack() {
+      if (hop.stopScan) hop.stopScan();
+      else if (hop.sheet) close();
+      else if (hop.section) hop.section = null;
+      else if (hop.tab !== "send") hop.tab = "send";
+      else return false;
+      return true;
+    },
   });
-  function back() {
-    if (!deep || history.state?.deep) return;
-    if (hop.stopScan) hop.stopScan();
-    else if (hop.sheet) close();
-    else if (hop.tab === "settings" && hop.section) hop.section = null;
-    else hop.tab = "send";
-    if (deep) history.pushState({ deep: true }, "");
-  }
   $effect(() => {
     void hop.tab;
     void hop.section;
@@ -60,8 +58,6 @@
     if (hop.running) page?.scrollTo({ top: 0, behavior: prefersReducedMotion.current ? "auto" : "smooth" });
   });
 </script>
-
-<svelte:window onpopstate={back} />
 
 <div class={["shell", { dragging: hop.dragging }]} style:--dock="{dock}px">
   <div class="dock" bind:clientHeight={dock}>

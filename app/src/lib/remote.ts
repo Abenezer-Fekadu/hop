@@ -29,12 +29,9 @@ function caretMoves(e: HTMLInputElement | HTMLTextAreaElement, way: Way) {
 export function followRemote() {
   if (document.documentElement.classList.contains("tv")) return;
   document.documentElement.classList.add("tv");
-  // Where the focus was, for when what had it goes away.
-  let last: DOMRect | null = null;
   const focus = (e: HTMLElement) => {
     e.focus({ preventScroll: true });
     e.scrollIntoView({ block: "center", behavior: "smooth" });
-    last = e.getBoundingClientRect();
   };
 
   addEventListener("keydown", (e) => {
@@ -52,17 +49,22 @@ export function followRemote() {
     e.preventDefault();
     const room: ParentNode = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document;
     const all = [...room.querySelectorAll<HTMLElement>(usable)].filter((x) => x.checkVisibility({ visibilityProperty: true }));
-    const inside = now && all.includes(now);
-    const from = inside ? now.getBoundingClientRect() : last;
-    if (!inside && !(from && room === document)) {
+    // What had the focus may be gone, with the page it was on.
+    if (!now || !all.includes(now)) {
       const first = all.find((x) => !x.closest(".dock")) ?? all[0];
       if (first) focus(first);
       return;
     }
+    const from = now.getBoundingClientRect();
     let best: HTMLElement | null = null;
     let least = Infinity;
     for (const x of all) {
-      const d = x === now ? null : distance(from!, x.getBoundingClientRect(), way);
+      const to = x.getBoundingClientRect();
+      // Up and down stay out of a sidebar next to the page, and in it.
+      const beside = to.right <= from.left || to.left >= from.right;
+      const crosses = !x.closest(".dock") !== !now.closest(".dock");
+      if (x === now || (crosses && beside && (way === "ArrowUp" || way === "ArrowDown"))) continue;
+      const d = distance(from, to, way);
       if (d !== null && d < least) [best, least] = [x, d];
     }
     if (best) return focus(best);
