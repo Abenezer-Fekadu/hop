@@ -104,7 +104,8 @@ const invoke = (p, command, args = {}) =>
   p.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [command, args]);
 
 /** Presses the first thing on the screen whose description matches. */
-async function tap(what) {
+async function tap(what, really = true) {
+  if (!really) return false;
   await uncover();
   sh("uiautomator dump /sdcard/ui.xml");
   const node = sh("cat /sdcard/ui.xml").match(/<node[^>]*>/g)?.find((n) => what.test(n));
@@ -408,7 +409,7 @@ async function updates(p) {
   if (tv) await choose(p, "Update", ["LEFT", "DOWN", "DOWN", "DOWN", "DOWN", "DOWN"]);
   else await button.click();
   // The first time, Android wants permission. Hop goes on when that's given.
-  await until("the question about installing apps", 20, () => /ManageExternalSources|ManageAppExternalSources|tv\.settings/.test(resumed()));
+  await until("the question about installing apps", 20, () => /com\.android\.(tv\.)?settings/.test(resumed()));
   await sleep(1500);
   shot("7-permission");
   if (tv) {
@@ -421,12 +422,26 @@ async function updates(p) {
     shot("7-installer");
     console.log(`      ${resumed()}`);
   }
-  await until("the new version", 90, async () => {
+  let stopped = false, explained = false;
+  await until("the new version", 150, async () => {
     if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
+    // Play Protect doesn't know this throwaway build. Refuse once, to see that
+    // Hop explains it, then go on like its message says.
+    if (await tap(/text="Got it"/i, !stopped)) {
+      stopped = true;
+      await p.getByText("Play Protect stopped the update").waitFor({ timeout: 15_000 });
+      shot("7-stopped");
+      explained = true;
+      await button.click();
+      return false;
+    }
+    if (await tap(/text="Install anyway"/i) || await tap(/text="More details"/i)) return false;
     // The first time, Android asks. Press its button like a person would.
     await tap(/text="(?:Update|Install)"[^>]*package="[^"]*packageinstaller"/i);
     return false;
   });
+  check(explained || !stopped, "nothing said that Play Protect stopped the update");
+  if (stopped) ok("explains it when Play Protect stops an update");
   server.close();
   await sleep(3000);
   front();

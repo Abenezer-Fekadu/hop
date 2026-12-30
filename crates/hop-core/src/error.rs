@@ -38,6 +38,8 @@ pub enum HopError {
     Update(String),
     #[error("Android needs your permission to update Hop")]
     InstallBlocked,
+    #[error("Google Play Protect stopped the update")]
+    InstallStopped,
     #[error("This copy of Hop can't replace itself")]
     UpdateByHand,
     #[error("A transfer is running")]
@@ -66,6 +68,7 @@ impl HopError {
             Self::Update(_) => "HOP-UPD-1",
             Self::InstallBlocked => "HOP-UPD-2",
             Self::UpdateByHand => "HOP-UPD-3",
+            Self::InstallStopped => "HOP-UPD-4",
             Self::Running => "HOP-USER-3",
             Self::Start(_) => "HOP-START-1",
         }
@@ -96,7 +99,10 @@ impl HopError {
                 "Check the internet connection and try again, or download the newest version from GitHub."
             }
             Self::InstallBlocked => {
-                "Turn on \"Allow from this source\" for Hop, come back, and tap Install again."
+                "Turn on \"Allow from this source\" for Hop, come back, and choose Update again."
+            }
+            Self::InstallStopped => {
+                "It doesn't know Hop, which isn't in the Play Store. To go on, choose Update again, then \"More details\" and \"Install anyway\"."
             }
             Self::UpdateByHand => {
                 "The download page is open in your browser. The AppImage works on every Linux and updates itself."

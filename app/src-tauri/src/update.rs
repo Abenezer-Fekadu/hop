@@ -220,6 +220,7 @@ mod platform {
             let phone = app.state::<Phone>().inner().clone();
             match phone.install(apk).await {
                 Err(e) if e.contains("permission") => Err(HopError::InstallBlocked),
+                Err(e) if e.contains("verification") => Err(HopError::InstallStopped),
                 Err(e) if e.contains("aborted") => Err(HopError::Cancelled),
                 other => other.map_err(failed),
             }

@@ -74,7 +74,11 @@ class InstallReceiver : BroadcastReceiver() {
         c.startActivity(ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
       }
       PackageInstaller.STATUS_SUCCESS -> Updates.onResult?.invoke(null)
-      PackageInstaller.STATUS_FAILURE_ABORTED -> Updates.onResult?.invoke("aborted")
+      // Either the user said no, or Play Protect did.
+      PackageInstaller.STATUS_FAILURE_ABORTED -> {
+        val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        Updates.onResult?.invoke(if ("VERIFICATION" in why) "verification" else "aborted")
+      }
       else -> Updates.onResult?.invoke(
         intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
       )
