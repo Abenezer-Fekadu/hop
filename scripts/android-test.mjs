@@ -115,6 +115,7 @@ async function tap(what) {
   return true;
 }
 
+const resumed = () => sh("dumpsys activity activities | grep -i resumedactivity").trim();
 const phone = (p) => invoke(p, "code").then((c) => c.text);
 
 /** Just after starting, the emulator can be too busy to open any app in time. */
@@ -407,10 +408,19 @@ async function updates(p) {
   if (tv) await choose(p, "Update", ["LEFT", "DOWN", "DOWN", "DOWN", "DOWN", "DOWN"]);
   else await button.click();
   // The first time, Android wants permission. Hop goes on when that's given.
-  await until("the question about installing apps", 20, () => /ManageExternalSources|ManageAppExternalSources/.test(sh("dumpsys activity activities | grep -i resumedactivity")));
+  await until("the question about installing apps", 20, () => /ManageExternalSources|ManageAppExternalSources|tv\.settings/.test(resumed()));
+  await sleep(1500);
   shot("7-permission");
-  sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
+  if (tv) {
+    sh("input keyevent DPAD_CENTER");
+    await until("the remote to allow installing", 10, () => /allow/.test(sh(`appops get ${pkg} REQUEST_INSTALL_PACKAGES`)));
+  } else sh(`appops set ${pkg} REQUEST_INSTALL_PACKAGES allow`);
   sh("input keyevent BACK");
+  if (tv) {
+    await sleep(6000);
+    shot("7-installer");
+    console.log(`      ${resumed()}`);
+  }
   await until("the new version", 90, async () => {
     if (sh(`dumpsys package ${pkg}`).includes(`versionName=${newVersion}`)) return true;
     // The first time, Android asks. Press its button like a person would.

@@ -3,6 +3,7 @@ package io.github.abenezerfekadu.hop
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -557,9 +558,14 @@ class HopPlugin(private val activity: Activity) : Plugin(activity) {
   /** Runs an installation and answers with its result. */
   private fun installing(invoke: Invoke, notAllowed: String, start: () -> Unit) {
     if (!activity.packageManager.canRequestPackageInstalls()) {
-      activity.startActivity(
-        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
-      )
+      try {
+        activity.startActivity(
+          Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+        )
+      } catch (_: ActivityNotFoundException) {
+        // Some TVs only have it somewhere in their settings.
+        activity.startActivity(Intent(Settings.ACTION_SETTINGS))
+      }
       // Goes on by itself when the user comes back.
       afterSettings = {
         if (activity.packageManager.canRequestPackageInstalls()) installing(invoke, notAllowed, start)
